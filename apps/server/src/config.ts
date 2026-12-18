@@ -9,6 +9,7 @@ export interface AppConfig {
   jwtSecret: string;
   demoSeed: boolean;
   nodeEnv: string;
+  cookieSecure: boolean | undefined;
   chromiumExecutablePath: string | undefined;
   wecomApiProxy: string | undefined;
   appVersion: string;
@@ -18,6 +19,7 @@ export interface ConfigOverrides {
   dataDir?: string;
   demoSeed?: boolean;
   jwtSecret?: string;
+  cookieSecure?: boolean;
 }
 
 /**
@@ -61,6 +63,17 @@ function resolveJwtSecret(dataDir: string, explicitSecret?: string): string {
   return generated;
 }
 
+function parseOptionalBoolean(raw: string | undefined): boolean | undefined {
+  const normalized = raw?.trim().toLowerCase();
+  if (normalized === 'true') {
+    return true;
+  }
+  if (normalized === 'false') {
+    return false;
+  }
+  return undefined;
+}
+
 /**
  * Loads server configuration from environment variables and optional overrides.
  */
@@ -76,6 +89,7 @@ export function loadConfig(overrides: ConfigOverrides = {}): AppConfig {
     jwtSecret: resolveJwtSecret(dataDir, overrides.jwtSecret),
     demoSeed: overrides.demoSeed ?? process.env.DEMO_SEED !== 'false',
     nodeEnv: process.env.NODE_ENV ?? 'development',
+    cookieSecure: overrides.cookieSecure ?? parseOptionalBoolean(process.env.COOKIE_SECURE),
     chromiumExecutablePath: detectChromiumExecutablePath(),
     wecomApiProxy: process.env.WECOM_API_PROXY?.trim() || undefined,
     appVersion: process.env.APP_VERSION?.trim() || '0.1.0',

@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import {
+  apiFetch,
   ApiError,
   getServerBaseUrl,
   isNativeApp,
@@ -33,8 +34,27 @@ const nativePlatform = isNativeApp();
 const showServerConfig = ref(nativePlatform);
 const serverUrlInput = ref('');
 const serverSavedMsg = ref('');
+const healthDemoMode = ref<boolean | null>(null);
 
-const showDemoPanel = computed(() => auth.settings.value?.demoMode !== false);
+const showDemoPanel = computed(() => {
+  if (auth.settings.value) {
+    return auth.settings.value.demoMode !== false;
+  }
+  return healthDemoMode.value !== false;
+});
+
+async function fetchHealthDemoMode(): Promise<void> {
+  try {
+    const res = await apiFetch<{ ok?: boolean; demoMode?: boolean }>('/api/health', {
+      skipAuthRefresh: true,
+    });
+    if (typeof res?.demoMode === 'boolean') {
+      healthDemoMode.value = res.demoMode;
+    }
+  } catch {
+    // Non-blocking: keep default when health endpoint is unreachable or URL unset
+  }
+}
 
 function resolveSafeRedirect(fallbackRoute: string): string {
   const raw = route.query.redirect;
@@ -61,6 +81,9 @@ async function saveServerConfig(): Promise<void> {
   const ok = await validateAndSaveServerUrl(serverUrlInput.value);
   if (!ok) return;
   serverSavedMsg.value = serverUrlInput.value ? '服务器地址已保存' : '已清除服务器地址';
+  if (serverUrlInput.value) {
+    await fetchHealthDemoMode();
+  }
 }
 
 async function performLogin(user: string, pwd: string): Promise<void> {
@@ -115,7 +138,12 @@ async function handleDemoLogin(demoUsername: string): Promise<void> {
 onMounted(async () => {
   if (nativePlatform) {
     serverUrlInput.value = await getServerBaseUrl();
+    if (serverUrlInput.value) {
+      await fetchHealthDemoMode();
+    }
+    return;
   }
+  await fetchHealthDemoMode();
 });
 </script>
 

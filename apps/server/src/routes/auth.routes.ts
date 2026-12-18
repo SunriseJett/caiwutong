@@ -18,7 +18,14 @@ const refreshBodySchema = z
   .optional()
   .default({});
 
-function isSecureCookieRequest(request: FastifyRequest, nodeEnv: string): boolean {
+function isSecureCookieRequest(
+  request: FastifyRequest,
+  nodeEnv: string,
+  cookieSecureOverride?: boolean,
+): boolean {
+  if (cookieSecureOverride !== undefined) {
+    return cookieSecureOverride;
+  }
   const forwardedProto = request.headers['x-forwarded-proto'];
   const protoList = Array.isArray(forwardedProto) ? forwardedProto[0] : forwardedProto;
   return (
@@ -34,8 +41,9 @@ function setAuthCookies(
   accessToken: string,
   refreshToken: string,
   nodeEnv: string,
+  cookieSecureOverride?: boolean,
 ): void {
-  const secure = isSecureCookieRequest(request, nodeEnv);
+  const secure = isSecureCookieRequest(request, nodeEnv, cookieSecureOverride);
 
   reply.setCookie(ACCESS_COOKIE_NAME, accessToken, {
     httpOnly: true,
@@ -54,8 +62,13 @@ function setAuthCookies(
   });
 }
 
-function clearAuthCookies(request: FastifyRequest, reply: FastifyReply, nodeEnv: string): void {
-  const secure = isSecureCookieRequest(request, nodeEnv);
+function clearAuthCookies(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  nodeEnv: string,
+  cookieSecureOverride?: boolean,
+): void {
+  const secure = isSecureCookieRequest(request, nodeEnv, cookieSecureOverride);
   reply.clearCookie(ACCESS_COOKIE_NAME, { path: '/', httpOnly: true, sameSite: 'lax', secure });
   reply.clearCookie(REFRESH_COOKIE_NAME, { path: '/', httpOnly: true, sameSite: 'lax', secure });
 }
@@ -86,6 +99,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
           session.accessToken,
           session.refreshToken,
           app.appConfig.nodeEnv,
+          app.appConfig.cookieSecure,
         );
         return reply.code(200).send({ user: session.user });
       }
@@ -140,6 +154,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
           session.accessToken,
           session.refreshToken,
           app.appConfig.nodeEnv,
+          app.appConfig.cookieSecure,
         );
         return reply.code(200).send({ user: session.user });
       }
@@ -151,7 +166,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
       });
     } catch (err) {
       if (err instanceof AuthError) {
-        clearAuthCookies(request, reply, app.appConfig.nodeEnv);
+        clearAuthCookies(request, reply, app.appConfig.nodeEnv, app.appConfig.cookieSecure);
         return reply.code(err.statusCode).send({
           error: 'AUTH_FAILED',
           message: err.message,
@@ -171,7 +186,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
       app.authService.revokeSingleToken(token);
     }
 
-    clearAuthCookies(request, reply, app.appConfig.nodeEnv);
+    clearAuthCookies(request, reply, app.appConfig.nodeEnv, app.appConfig.cookieSecure);
     return reply.code(200).send({ ok: true });
   });
 

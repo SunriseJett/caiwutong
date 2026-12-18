@@ -4,6 +4,7 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import { loadConfig } from './config.js';
 import { initDb } from './db/index.js';
 import { seedDatabase } from './db/seed.js';
+import { registerSpaStatic, resolveWebDistDir } from './plugins/spa-static.js';
 import { authRoutes } from './routes/auth.routes.js';
 import { attachmentsRoutes } from './routes/attachments.routes.js';
 import { printRoutes } from './routes/print.routes.js';
@@ -22,6 +23,7 @@ export interface BuildAppOptions {
   notifyProvider?: NotificationProvider;
   jwtSecret?: string;
   logger?: boolean;
+  webDistDir?: string | false;
 }
 
 /**
@@ -71,7 +73,7 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<FastifyInsta
     },
   });
 
-  app.get('/api/health', async () => ({ ok: true }));
+  app.get('/api/health', async () => ({ ok: true, demoMode: config.demoSeed }));
 
   await app.register(authRoutes);
   await app.register(usersRoutes);
@@ -79,6 +81,11 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<FastifyInsta
   await app.register(attachmentsRoutes);
   await app.register(printRoutes);
   await app.register(settingsRoutes);
+
+  const webDistDir = resolveWebDistDir(opts.webDistDir);
+  if (webDistDir) {
+    registerSpaStatic(app, webDistDir);
+  }
 
   return app;
 }

@@ -374,6 +374,31 @@ describe('qrcode-svg and UI shell components', () => {
     wrapper.unmount();
   });
 
+  it('hides demo quick-login panel on LoginView when /api/health returns demoMode: false', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === '/api/health') {
+          return jsonResponse({ ok: true, demoMode: false }, 200);
+        }
+        return jsonResponse({ error: 'UNAUTHORIZED' }, 401);
+      }),
+    );
+
+    const router = createAppRouter(createMemoryHistory());
+    await router.push('/login');
+    await router.isReady();
+
+    const wrapper = mount(LoginView, {
+      global: { plugins: [router] },
+    });
+    await flushPromises();
+
+    expect(wrapper.find('#demo-login-heading').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
   it('renders AppShell navigation and MockPushToast card with deep-link & QR', async () => {
     const boss = makeUser({ roles: ['boss'] });
     vi.stubGlobal(

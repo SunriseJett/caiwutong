@@ -636,7 +636,7 @@ describe('Pluggable Async Notification Engine, Settings, WW_verify & APK Version
 
   it('hosts WW_verify_*.txt files safely and rejects invalid verify filenames with 400', async () => {
     const dataDir = createTempDir();
-    const app = await buildApp({ dataDir, demoSeed: true });
+    const app = await buildApp({ dataDir, demoSeed: true, webDistDir: false });
 
     try {
       const hr = await loginAs(app, 'hr');
