@@ -242,10 +242,11 @@ async function buildRequestInit(init: ApiFetchOptions): Promise<RequestInit> {
 }
 
 /**
- * Unified API fetch wrapper for Web (HttpOnly cookies) and Capacitor Android
- * (Bearer tokens stored in Preferences), with single-flight 401 token refresh.
+ * Low-level authenticated fetch returning the raw Response (for binary blobs,
+ * PDFs, images, and CSV downloads), sharing URL resolution, request headers,
+ * and single-flight 401 refresh with `apiFetch`.
  */
-export async function apiFetch<T>(path: string, init: ApiFetchOptions = {}): Promise<T> {
+export async function apiFetchRaw(path: string, init: ApiFetchOptions = {}): Promise<Response> {
   const url = await resolveApiUrl(path);
   const reqInit = await buildRequestInit(init);
   let res = await fetch(url, reqInit);
@@ -261,6 +262,16 @@ export async function apiFetch<T>(path: string, init: ApiFetchOptions = {}): Pro
   if (!res.ok) {
     throw await parseErrorResponse(res);
   }
+
+  return res;
+}
+
+/**
+ * Unified API fetch wrapper for Web (HttpOnly cookies) and Capacitor Android
+ * (Bearer tokens stored in Preferences), with single-flight 401 token refresh.
+ */
+export async function apiFetch<T>(path: string, init: ApiFetchOptions = {}): Promise<T> {
+  const res = await apiFetchRaw(path, init);
 
   if (res.status === 204) {
     return undefined as T;
