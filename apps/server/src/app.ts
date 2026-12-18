@@ -5,6 +5,7 @@ import { loadConfig } from './config.js';
 import { initDb } from './db/index.js';
 import { seedDatabase } from './db/seed.js';
 import { authRoutes } from './routes/auth.routes.js';
+import { attachmentsRoutes } from './routes/attachments.routes.js';
 import { usersRoutes } from './routes/users.routes.js';
 import { vouchersRoutes } from './routes/vouchers.routes.js';
 import { AuthService } from './services/auth.service.js';
@@ -62,6 +63,7 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<FastifyInsta
   await app.register(authRoutes);
   await app.register(usersRoutes);
   await app.register(vouchersRoutes);
+  await app.register(attachmentsRoutes);
 
   return app;
 }
