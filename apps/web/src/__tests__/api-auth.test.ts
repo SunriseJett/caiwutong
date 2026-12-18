@@ -31,6 +31,7 @@ vi.mock('@capacitor/preferences', () => ({
 import {
   ApiError,
   apiFetch,
+  getServerBaseUrl,
   getStoredTokens,
   resetApiStateForTest,
   setAuthFailureHandler,
@@ -40,7 +41,9 @@ import {
 import { resetAuthStoreForTest, useAuthStore } from '../lib/auth-store';
 import { buildQrSvgData, encodeQrMatrix, renderQrCodeSvg } from '../lib/qrcode-svg';
 import { createAppRouter } from '../router';
+import App from '../App.vue';
 import AppShell from '../components/AppShell.vue';
+import MockPushToast from '../components/MockPushToast.vue';
 import LoginView from '../views/LoginView.vue';
 
 function makeUser(overrides: Partial<UserDTO> = {}): UserDTO {
@@ -425,6 +428,208 @@ describe('qrcode-svg and UI shell components', () => {
     expect(wrapper.find('a[aria-current="page"]').exists()).toBe(true);
     expect(wrapper.text()).toContain('待老板签批：BX-20261218-001');
     expect(wrapper.find('svg[aria-label="扫码直达单据详情"]').exists()).toBe(true);
+    wrapper.unmount();
+  });
+
+  it('MockPushToast does not poll when settings is null or demoMode is false', async () => {
+    const boss = makeUser({ roles: ['boss'] });
+    const mockFeedCalls: string[] = [];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === '/api/notifications/mock-feed') {
+          mockFeedCalls.push(url);
+          return jsonResponse({ items: [] });
+        }
+        return jsonResponse({}, 200);
+      }),
+    );
+
+    const store = useAuthStore();
+    store.user.value = boss;
+    store.initialized.value = true;
+    store.settings.value = null;
+
+    const router = createAppRouter(createMemoryHistory());
+    await router.push('/boss/pending');
+    await router.isReady();
+
+    const wrapper = mount(MockPushToast, {
+      global: { plugins: [router] },
+    });
+    await flushPromises();
+    expect(mockFeedCalls).toHaveLength(0);
+
+    store.settings.value = {
+      companyName: '示例科技有限公司',
+      defaultPaperSize: 'A4_PORTRAIT',
+      allowSelfApproval: false,
+      showReprintWatermarkByDefault: true,
+      notifyChannel: 'wecom',
+      overdueRemindHours: 24,
+      demoMode: false,
+    };
+    await flushPromises();
+    expect(mockFeedCalls).toHaveLength(0);
+    wrapper.unmount();
+  });
+
+  it('AppShell rolls back demo role select and shows error alert when loginDemo fails', async () => {
+    const boss = makeUser({ roles: ['boss'], username: 'boss', realName: '王总' });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === '/api/auth/me') {
+          return jsonResponse({ user: boss }, 200);
+        }
+        if (url === '/api/settings') {
+          return jsonResponse({ companyName: '示例科技有限公司', demoMode: true }, 200);
+        }
+        if (url === '/api/app/version') {
+          return jsonResponse({ version: '0.1.0', hasApk: false, filename: null, downloadUrl: null, sizeBytes: null }, 200);
+        }
+        if (url === '/api/notifications/mock-feed') {
+          return jsonResponse({ items: [] }, 200);
+        }
+        if (url === '/api/auth/login') {
+          return jsonResponse({ error: 'AUTH_FAILED', message: '演示账号切换失败' }, 401);
+        }
+        return jsonResponse({}, 200);
+      }),
+    );
+
+    const router = createAppRouter(createMemoryHistory());
+    await router.push('/boss/pending');
+    await router.isReady();
+
+    const wrapper = mount(AppShell, {
+      global: { plugins: [router] },
+      slots: { default: '<div>主内容</div>' },
+    });
+    await flushPromises();
+
+    const select = wrapper.find('#demo-role-select');
+    expect((select.element as HTMLSelectElement).value).toBe('boss');
+
+    await select.setValue('finance');
+    await flushPromises();
+
+    expect((select.element as HTMLSelectElement).value).toBe('boss');
+    expect(wrapper.find('[role="alert"]').text()).toContain('演示账号切换失败');
+    wrapper.unmount();
+  });
+
+  it('LoginView validates and persists modified serverBaseUrl on direct login in native mode', async () => {
+    capacitorState.native = true;
+    await setServerBaseUrl('http://192.168.1.10:3000');
+
+    const boss = makeUser({ roles: ['boss'] });
+    const loginUrls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith('/api/auth/login')) {
+          loginUrls.push(url);
+          return jsonResponse(
+            {
+              user: boss,
+              accessToken: 'native-access',
+              refreshToken: 'native-refresh',
+            },
+            200,
+          );
+        }
+        if (url.endsWith('/api/settings')) {
+          return jsonResponse({ companyName: '示例科技有限公司', demoMode: true }, 200);
+        }
+        return jsonResponse({ error: 'UNAUTHORIZED' }, 401);
+      }),
+    );
+
+    const router = createAppRouter(createMemoryHistory());
+    await router.push('/login');
+    await router.isReady();
+
+    const wrapper = mount(LoginView, {
+      global: { plugins: [router] },
+    });
+    await flushPromises();
+
+    const serverInput = wrapper.find('#server-base-url');
+    expect((serverInput.element as HTMLInputElement).value).toBe('http://192.168.1.10:3000');
+
+    await wrapper.find('input[name="username"]').setValue('boss');
+    await wrapper.find('input[name="password"]').setValue('demo123456');
+
+    // Invalid server URL blocks login and preserves previously saved base URL
+    await serverInput.setValue('invalid-host:3000');
+    await wrapper.find('form').trigger('submit');
+    await flushPromises();
+
+    expect(loginUrls).toHaveLength(0);
+    expect(wrapper.find('[role="alert"]').text()).toContain('http://');
+    expect(await getServerBaseUrl()).toBe('http://192.168.1.10:3000');
+
+    // Modified valid server URL is saved and used immediately on direct login
+    await serverInput.setValue('http://192.168.1.88:3000/');
+    await wrapper.find('form').trigger('submit');
+    await flushPromises();
+
+    expect(loginUrls).toEqual(['http://192.168.1.88:3000/api/auth/login']);
+    expect(await getServerBaseUrl()).toBe('http://192.168.1.88:3000');
+    expect(router.currentRoute.value.path).toBe('/boss/pending');
+    wrapper.unmount();
+  });
+
+  it('redirects to /login with redirect query when session expires on a protected route', async () => {
+    const boss = makeUser({ roles: ['boss'] });
+    let voucherAttempts = 0;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === '/api/auth/me') {
+          return jsonResponse({ user: boss }, 200);
+        }
+        if (url === '/api/settings') {
+          return jsonResponse({ companyName: '示例科技有限公司', demoMode: false }, 200);
+        }
+        if (url === '/api/app/version') {
+          return jsonResponse({ version: '0.1.0', hasApk: false, filename: null, downloadUrl: null, sizeBytes: null }, 200);
+        }
+        if (url === '/api/vouchers/v-99') {
+          voucherAttempts += 1;
+          return jsonResponse({ error: 'UNAUTHORIZED', message: 'expired' }, 401);
+        }
+        if (url === '/api/auth/refresh') {
+          return jsonResponse({ error: 'AUTH_FAILED', message: 'refresh expired' }, 401);
+        }
+        return jsonResponse({}, 200);
+      }),
+    );
+
+    const router = createAppRouter(createMemoryHistory());
+    await router.push('/vouchers/v-99?from=push');
+    await router.isReady();
+
+    const wrapper = mount(App, {
+      global: { plugins: [router] },
+    });
+    await flushPromises();
+
+    expect(router.currentRoute.value.fullPath).toBe('/vouchers/v-99?from=push');
+
+    await expect(apiFetch('/api/vouchers/v-99')).rejects.toBeInstanceOf(ApiError);
+    await flushPromises();
+
+    expect(voucherAttempts).toBe(1);
+    expect(router.currentRoute.value.path).toBe('/login');
+    expect(router.currentRoute.value.query.redirect).toBe('/vouchers/v-99?from=push');
     wrapper.unmount();
   });
 });

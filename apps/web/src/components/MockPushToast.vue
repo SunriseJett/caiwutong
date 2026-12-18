@@ -29,7 +29,7 @@ let timerId: number | undefined;
 
 const demoEnabled = computed(() => {
   if (!auth.isAuthenticated.value) return false;
-  return auth.settings.value?.demoMode !== false;
+  return auth.settings.value?.demoMode === true;
 });
 
 const latestItem = computed(() => items.value[0] ?? null);

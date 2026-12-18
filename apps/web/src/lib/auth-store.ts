@@ -29,13 +29,18 @@ const loading = ref(false);
 const settings = ref<SystemSettingsDTO | null>(null);
 const apkUpdate = ref<AppVersionInfo | null>(null);
 const apkBannerDismissed = ref(false);
+const sessionExpiredSeq = ref(0);
 
 let initInFlight: Promise<UserDTO | null> | null = null;
 
 function bindFailureHandler(): void {
   setAuthFailureHandler(() => {
+    const wasAuthenticated = Boolean(user.value);
     user.value = null;
     settings.value = null;
+    if (initialized.value && wasAuthenticated) {
+      sessionExpiredSeq.value += 1;
+    }
   });
 }
 
@@ -188,6 +193,7 @@ export function useAuthStore() {
     settings,
     apkUpdate,
     apkBannerDismissed,
+    sessionExpiredSeq,
     isAuthenticated,
     hasRole: (role: UserRole) => hasUserRole(user.value, role),
     getDefaultRoute: () => getDefaultRouteForUser(user.value),
@@ -208,6 +214,7 @@ export function resetAuthStoreForTest(): void {
   settings.value = null;
   apkUpdate.value = null;
   apkBannerDismissed.value = false;
+  sessionExpiredSeq.value = 0;
   initInFlight = null;
   bindFailureHandler();
 }

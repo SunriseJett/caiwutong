@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from 'vue';
 import { RouterLink, useRoute, useRouter } from 'vue-router';
 import type { UserRole } from '@caiwutong/shared';
-import { isNativeApp } from '../lib/api';
+import { ApiError, isNativeApp } from '../lib/api';
 import { getDefaultRouteForUser, useAuthStore } from '../lib/auth-store';
 import MockPushToast from './MockPushToast.vue';
 
@@ -31,6 +31,7 @@ const route = useRoute();
 const router = useRouter();
 const auth = useAuthStore();
 const switching = ref(false);
+const switchError = ref('');
 const apkDialogRef = ref<HTMLDialogElement | null>(null);
 
 const companyName = computed(() => auth.settings.value?.companyName || '财务通');
@@ -90,11 +91,21 @@ function isCurrentPath(target: string): boolean {
 async function handleSwitchDemo(event: Event): Promise<void> {
   const select = event.target as HTMLSelectElement;
   const username = select.value;
-  if (!username || username === auth.user.value?.username) return;
+  const previousUsername = auth.user.value?.username ?? '';
+  if (!username || username === previousUsername) return;
+  switchError.value = '';
   switching.value = true;
   try {
     const nextUser = await auth.loginDemo(username);
     await router.push(getDefaultRouteForUser(nextUser));
+  } catch (err) {
+    select.value = auth.user.value?.username ?? previousUsername;
+    switchError.value =
+      err instanceof ApiError
+        ? err.message
+        : err instanceof Error
+          ? err.message
+          : '切换演示角色失败，请重试';
   } finally {
     switching.value = false;
   }
@@ -218,6 +229,25 @@ onMounted(() => {
         </div>
       </div>
     </header>
+
+    <div
+      v-if="switchError"
+      role="alert"
+      class="max-w-7xl mx-auto w-full px-3 md:px-5 pt-3"
+    >
+      <div
+        class="flex items-center justify-between gap-2 px-3 py-2 text-xs text-red-700 bg-red-50 border border-red-200 rounded-sm"
+      >
+        <span>{{ switchError }}</span>
+        <button
+          type="button"
+          class="text-red-700 hover:underline shrink-0"
+          @click="switchError = ''"
+        >
+          关闭
+        </button>
+      </div>
+    </div>
 
     <main id="main-content" tabindex="-1" class="flex-1 w-full max-w-7xl mx-auto px-3 md:px-5 py-4 pb-20 md:pb-6">
       <slot />

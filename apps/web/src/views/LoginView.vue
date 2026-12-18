@@ -1,7 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { ApiError, getServerBaseUrl, isNativeApp, setServerBaseUrl } from '../lib/api';
+import {
+  ApiError,
+  getServerBaseUrl,
+  isNativeApp,
+  normalizeBaseUrl,
+  setServerBaseUrl,
+} from '../lib/api';
 import { getDefaultRouteForUser, useAuthStore } from '../lib/auth-store';
 
 const DEMO_ACCOUNTS = [
@@ -38,15 +44,23 @@ function resolveSafeRedirect(fallbackRoute: string): string {
   return fallbackRoute;
 }
 
-async function saveServerConfig(): Promise<void> {
-  serverSavedMsg.value = '';
-  const trimmed = serverUrlInput.value.trim();
+async function validateAndSaveServerUrl(raw: string): Promise<boolean> {
+  const trimmed = normalizeBaseUrl(raw);
   if (trimmed && !/^https?:\/\/.+/.test(trimmed)) {
     formError.value = '服务器地址需以 http:// 或 https:// 开头';
-    return;
+    return false;
   }
   await setServerBaseUrl(trimmed);
-  serverSavedMsg.value = trimmed ? '服务器地址已保存' : '已清除服务器地址';
+  serverUrlInput.value = trimmed;
+  return true;
+}
+
+async function saveServerConfig(): Promise<void> {
+  formError.value = '';
+  serverSavedMsg.value = '';
+  const ok = await validateAndSaveServerUrl(serverUrlInput.value);
+  if (!ok) return;
+  serverSavedMsg.value = serverUrlInput.value ? '服务器地址已保存' : '已清除服务器地址';
 }
 
 async function performLogin(user: string, pwd: string): Promise<void> {
@@ -55,8 +69,12 @@ async function performLogin(user: string, pwd: string): Promise<void> {
   try {
     if (nativePlatform) {
       const currentBase = await getServerBaseUrl();
-      if (!currentBase && serverUrlInput.value.trim()) {
-        await setServerBaseUrl(serverUrlInput.value.trim());
+      const inputBase = normalizeBaseUrl(serverUrlInput.value);
+      if (inputBase !== currentBase) {
+        const ok = await validateAndSaveServerUrl(inputBase);
+        if (!ok) {
+          return;
+        }
       }
     }
     const loggedInUser = await auth.login(user, pwd);
