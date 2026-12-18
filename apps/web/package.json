@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@caiwutong/shared": "*",
+    "@capacitor/android": "^6.2.4",
     "@capacitor/app": "^6.0.2",
     "@capacitor/camera": "^6.1.0",
     "@capacitor/core": "^6.2.0",
@@ -20,6 +21,7 @@
     "vue-router": "^4.5.0"
   },
   "devDependencies": {
+    "@capacitor/cli": "^6.2.4",
     "@vitejs/plugin-vue": "^6.0.0",
     "@vue/test-utils": "^2.4.6",
     "autoprefixer": "^10.4.20",

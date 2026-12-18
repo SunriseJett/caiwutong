@@ -4,6 +4,8 @@ data/
 .env
 *.apk
 apps/web/android/app/build/
+.gradle/
+local.properties
 .superpowers/
 .DS_Store
 *.tsbuildinfo

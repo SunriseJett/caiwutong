@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - feat/**
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Configure Chromium for PDF print tests
+        run: |
+          if [ -x /usr/bin/google-chrome ]; then
+            echo "CHROMIUM_EXECUTABLE_PATH=/usr/bin/google-chrome" >> "$GITHUB_ENV"
+          elif [ -x /usr/bin/chromium ]; then
+            echo "CHROMIUM_EXECUTABLE_PATH=/usr/bin/chromium" >> "$GITHUB_ENV"
+          else
+            npx playwright-core install chromium
+          fi
+
+      - name: Typecheck all workspaces
+        run: npm run typecheck
+
+      - name: Run all workspace tests
+        run: npm test
+
+      - name: Build all workspaces
+        run: npm run build

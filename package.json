@@ -11,8 +11,10 @@
     "apps/*"
   ],
   "scripts": {
-    "build": "npm --workspaces --if-present run build",
-    "test": "npm --workspaces --if-present test",
-    "typecheck": "npm --workspaces --if-present run typecheck"
+    "dev": "node scripts/dev.mjs",
+    "build": "npm --workspace @caiwutong/shared run build && npm --workspace @caiwutong/server run build && npm --workspace @caiwutong/web run build",
+    "start": "node apps/server/dist/index.js",
+    "test": "npm --workspace @caiwutong/shared run build && npm --workspace @caiwutong/shared run test && npm --workspace @caiwutong/server run test && npm --workspace @caiwutong/web run test",
+    "typecheck": "npm --workspace @caiwutong/shared run build && npm --workspace @caiwutong/shared run typecheck && npm --workspace @caiwutong/server run typecheck && npm --workspace @caiwutong/web run typecheck"
   }
 }
