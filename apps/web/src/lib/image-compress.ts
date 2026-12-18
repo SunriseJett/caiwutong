@@ -93,6 +93,17 @@ function canvasToJpegBlob(canvas: HTMLCanvasElement, quality: number): Promise<B
   });
 }
 
+function drawWhiteAndImage(
+  ctx: CanvasRenderingContext2D,
+  source: CanvasImageSource,
+  width: number,
+  height: number,
+): void {
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, width, height);
+  ctx.drawImage(source, 0, 0, width, height);
+}
+
 async function renderSizedJpeg(
   decoded: DecodedImageSource,
   maxEdge: number,
@@ -108,7 +119,7 @@ async function renderSizedJpeg(
   if (!ctx) {
     throw new Error('浏览器不支持 Canvas 2D 图片处理');
   }
-  ctx.drawImage(decoded.source, 0, 0, dims.width, dims.height);
+  drawWhiteAndImage(ctx, decoded.source, dims.width, dims.height);
 
   let quality = initialQuality;
   let blob = await canvasToJpegBlob(canvas, quality);
@@ -125,7 +136,7 @@ async function renderSizedJpeg(
     canvas.height = Math.max(1, Math.round(dims.height * scaleDown));
     const retryCtx = canvas.getContext('2d');
     if (retryCtx) {
-      retryCtx.drawImage(decoded.source, 0, 0, canvas.width, canvas.height);
+      drawWhiteAndImage(retryCtx, decoded.source, canvas.width, canvas.height);
       blob = await canvasToJpegBlob(canvas, quality);
     }
   }

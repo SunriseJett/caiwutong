@@ -526,10 +526,8 @@ function buildValidatedPayload(): {
 }
 
 async function uploadQueuedAttachments(voucherId: string): Promise<void> {
-  if (queuedAttachments.value.length === 0) return;
-  const remaining: QueuedAttachment[] = [];
-
-  for (const att of queuedAttachments.value) {
+  while (queuedAttachments.value.length > 0) {
+    const att = queuedAttachments.value[0]!;
     const formData = new FormData();
     formData.append('kind', 'invoice');
     formData.append('file', att.fullBlob, att.filename);
@@ -551,14 +549,15 @@ async function uploadQueuedAttachments(voucherId: string): Promise<void> {
     if (att.previewUrl) {
       URL.revokeObjectURL(att.previewUrl);
     }
+    queuedAttachments.value.shift();
   }
-  queuedAttachments.value = remaining;
 }
 
 async function persistVoucher(submitAfterSave: boolean): Promise<void> {
   if (submitting.value || compressing.value) return;
   errorMsg.value = '';
   successMsg.value = '';
+  duplicateWarning.value = uploadedAttachments.value.some((a) => a.duplicateWarning);
 
   const payload = buildValidatedPayload();
   if (!payload) return;
@@ -600,9 +599,10 @@ async function persistVoucher(submitAfterSave: boolean): Promise<void> {
         },
       );
       saved = submitted.voucher;
+      const hadDuplicate = duplicateWarning.value;
+      resetForm();
+      duplicateWarning.value = hadDuplicate;
       successMsg.value = `单据 ${saved.voucherNo} 已提交财务审核`;
-      editingId.value = null;
-      editingVersion.value = null;
     } else {
       successMsg.value = `单据 ${saved.voucherNo} 草稿已保存`;
     }

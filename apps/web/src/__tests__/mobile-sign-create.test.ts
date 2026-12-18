@@ -129,10 +129,13 @@ function makeSettings(overrides: Partial<SystemSettingsDTO> = {}): SystemSetting
   };
 }
 
-function mock2dCanvasEnvironment(): {
+function mock2dCanvasEnvironment(options?: { oversizeFirstBlob?: boolean }): {
   drawnSizes: Array<{ width: number; height: number; quality: number }>;
+  whiteFillCalls: Array<{ fillStyle: string; width: number; height: number }>;
 } {
   const drawnSizes: Array<{ width: number; height: number; quality: number }> = [];
+  const whiteFillCalls: Array<{ fillStyle: string; width: number; height: number }> = [];
+  let blobCount = 0;
 
   if (typeof HTMLDialogElement !== 'undefined') {
     HTMLDialogElement.prototype.showModal = function showModal(this: HTMLDialogElement) {
@@ -145,8 +148,11 @@ function mock2dCanvasEnvironment(): {
   }
 
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(() => {
-    return {
+    const ctxObj = {
       clearRect: vi.fn(),
+      fillRect: vi.fn((_x: number, _y: number, w: number, h: number) => {
+        whiteFillCalls.push({ fillStyle: ctxObj.fillStyle, width: w, height: h });
+      }),
       beginPath: vi.fn(),
       moveTo: vi.fn(),
       lineTo: vi.fn(),
@@ -174,7 +180,8 @@ function mock2dCanvasEnvironment(): {
       lineWidth: 3,
       strokeStyle: '#0f172a',
       fillStyle: '#0f172a',
-    } as unknown as CanvasRenderingContext2D;
+    };
+    return ctxObj as unknown as CanvasRenderingContext2D;
   });
 
   vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockImplementation(() => {
@@ -187,12 +194,17 @@ function mock2dCanvasEnvironment(): {
     type?: string,
     quality?: number,
   ) {
+    blobCount += 1;
     const q = typeof quality === 'number' ? quality : 0.82;
     drawnSizes.push({ width: this.width, height: this.height, quality: q });
+    if (options?.oversizeFirstBlob && this.width >= 1800) {
+      cb(new Blob([new Uint8Array(850 * 1024)], { type: type || 'image/jpeg' }));
+      return;
+    }
     cb(new Blob(['fake-jpeg-bytes'], { type: type || 'image/jpeg' }));
   });
 
-  return { drawnSizes };
+  return { drawnSizes, whiteFillCalls };
 }
 
 describe('Task 9: Image compression, SignaturePad, VoucherCreateView, BossSignListView, VoucherDetailSignView, SettingsView', () => {
@@ -220,8 +232,8 @@ describe('Task 9: Image compression, SignaturePad, VoucherCreateView, BossSignLi
     URL.revokeObjectURL = originalRevokeObjectURL;
   });
 
-  it('compresses large invoice images into full (<=1800px) and thumb (<=480px) JPEGs and detects PDFs', async () => {
-    const { drawnSizes } = mock2dCanvasEnvironment();
+  it('compresses large invoice images into full (<=1800px) and thumb (<=480px) JPEGs with white fill and detects PDFs', async () => {
+    const { drawnSizes, whiteFillCalls } = mock2dCanvasEnvironment({ oversizeFirstBlob: true });
     vi.stubGlobal(
       'createImageBitmap',
       vi.fn(async () => ({
@@ -231,7 +243,7 @@ describe('Task 9: Image compression, SignaturePad, VoucherCreateView, BossSignLi
       })),
     );
 
-    const imgFile = new File(['raw-image-bytes'], 'invoice.jpg', { type: 'image/jpeg' });
+    const imgFile = new File(['raw-image-bytes'], 'invoice.png', { type: 'image/png' });
     const pdfFile = new File(['%PDF-1.4'], 'e-invoice.pdf', { type: 'application/pdf' });
 
     expect(isPdfFile(pdfFile)).toBe(true);
@@ -241,7 +253,15 @@ describe('Task 9: Image compression, SignaturePad, VoucherCreateView, BossSignLi
     expect(fullBlob.type).toBe('image/jpeg');
     expect(thumbBlob.type).toBe('image/jpeg');
     expect(drawnSizes[0]).toEqual({ width: 1800, height: 1200, quality: 0.82 });
-    expect(drawnSizes[1]).toEqual({ width: 480, height: 320, quality: 0.72 });
+    // Downscale retry path (0.75 * 1800x1200 = 1350x900) + thumb (480x320)
+    expect(drawnSizes.some((s) => s.width === 1350 && s.height === 900)).toBe(true);
+    expect(drawnSizes[drawnSizes.length - 1]).toEqual({ width: 480, height: 320, quality: 0.72 });
+    // White #ffffff fill before drawing on initial draw, downscale retry, and thumb
+    expect(whiteFillCalls).toEqual([
+      { fillStyle: '#ffffff', width: 1800, height: 1200 },
+      { fillStyle: '#ffffff', width: 1350, height: 900 },
+      { fillStyle: '#ffffff', width: 480, height: 320 },
+    ]);
   });
 
   it('SignaturePad blocks empty confirm, allows stroke drawing, clear/rewrite, and emits trimmed PNG on confirm', async () => {
@@ -423,6 +443,11 @@ describe('Task 9: Image compression, SignaturePad, VoucherCreateView, BossSignLi
     await flushPromises();
 
     expect(wrapper.text()).toContain('重复发票');
+    // Form fields and uploadedAttachments are cleared after submission succeeds
+    expect((wrapper.find('[data-testid="field-title"]').element as HTMLInputElement).value).toBe('');
+    expect((wrapper.find('[data-testid="item-amount-0"]').element as HTMLInputElement).value).toBe('');
+    expect(wrapper.text()).not.toContain('train.pdf');
+
     const postCalls = fetchMock.mock.calls.map(([u, init]) => [
       String(u),
       (init?.method ?? 'GET').toUpperCase(),
@@ -430,6 +455,106 @@ describe('Task 9: Image compression, SignaturePad, VoucherCreateView, BossSignLi
     expect(postCalls).toContainEqual(['/api/vouchers', 'POST']);
     expect(postCalls).toContainEqual(['/api/vouchers/v-new-1/attachments', 'POST']);
     expect(postCalls).toContainEqual(['/api/vouchers/v-new-1/submit', 'POST']);
+  });
+
+  it('VoucherCreateView removes uploaded attachment #1 on partial failure and skips re-uploading #1 on retry', async () => {
+    const hrUser = makeUser({ roles: ['hr'] });
+    const draftCreated = makeVoucher({
+      id: 'v-partial-1',
+      voucherNo: 'FY-20261218-002',
+      type: 'expense',
+      status: 'draft',
+      version: 1,
+    });
+    const uploadedFilenames: string[] = [];
+    let failSecond = true;
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url === '/api/auth/me') return jsonResponse({ user: hrUser });
+      if (url === '/api/settings') return jsonResponse(makeSettings());
+      if (url.includes('type=payment')) return jsonResponse({ items: [], total: 0, statusCounts: {} });
+      if (url.startsWith('/api/vouchers?mine=true')) return jsonResponse({ items: [], total: 0, statusCounts: {} });
+      if (url === '/api/vouchers' && method === 'POST') return jsonResponse({ voucher: draftCreated }, 201);
+      if (url === '/api/vouchers/v-partial-1' && method === 'PATCH') {
+        return jsonResponse({ voucher: { ...draftCreated, version: 2 } }, 200);
+      }
+      if (url === '/api/vouchers/v-partial-1/attachments' && method === 'POST') {
+        const fd = init?.body as FormData;
+        const file = fd.get('file') as File;
+        uploadedFilenames.push(file.name);
+        if (file.name === 'second.pdf' && failSecond) {
+          failSecond = false;
+          return jsonResponse({ error: 'INTERNAL_ERROR', message: '第二个附件上传失败' }, 500);
+        }
+        return jsonResponse(
+          {
+            attachment: {
+              id: `att-${uploadedFilenames.length}`,
+              voucherId: 'v-partial-1',
+              kind: 'invoice',
+              originalName: file.name,
+              mimeType: 'application/pdf',
+              fileSize: 512,
+              fileHash: `hash-${file.name}`,
+              hasThumb: false,
+              duplicateWarning: false,
+              uploadedBy: hrUser.id,
+              createdAt: '2026-12-18T10:00:00.000Z',
+            },
+            duplicateWarning: false,
+          },
+          201,
+        );
+      }
+      if (url === '/api/vouchers/v-partial-1/submit' && method === 'POST') {
+        return jsonResponse({ voucher: { ...draftCreated, status: 'pending_finance', version: 3 } });
+      }
+      return jsonResponse({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const auth = useAuthStore();
+    await auth.initAuth();
+
+    const router = createAppRouter(createMemoryHistory());
+    await router.push('/vouchers/new');
+    await router.isReady();
+
+    const wrapper = mount(VoucherCreateView, {
+      global: { plugins: [router] },
+    });
+    await flushPromises();
+
+    await wrapper.find('[data-testid="field-title"]').setValue('多附件报销测试');
+    await wrapper.find('[data-testid="item-desc-0"]').setValue('快递费');
+    await wrapper.find('[data-testid="item-amount-0"]').setValue('50.00');
+
+    const pdf1 = new File(['%PDF-1.4'], 'first.pdf', { type: 'application/pdf' });
+    const pdf2 = new File(['%PDF-1.4'], 'second.pdf', { type: 'application/pdf' });
+    const fileInput = wrapper.find('[data-testid="invoice-file-input"]');
+    Object.defineProperty(fileInput.element, 'files', {
+      value: [pdf1, pdf2],
+      configurable: true,
+    });
+    await fileInput.trigger('change');
+    await flushPromises();
+
+    // First attempt: first.pdf succeeds, second.pdf fails
+    await wrapper.find('[data-testid="submit-voucher-btn"]').trigger('click');
+    await flushPromises();
+
+    expect(wrapper.text()).toContain('第二个附件上传失败');
+    expect(wrapper.text()).toContain('first.pdf');
+    expect(wrapper.text()).toContain('second.pdf');
+
+    // Retry: only second.pdf is uploaded (first.pdf is NOT re-uploaded)
+    await wrapper.find('[data-testid="submit-voucher-btn"]').trigger('click');
+    await flushPromises();
+
+    expect(uploadedFilenames).toEqual(['first.pdf', 'second.pdf', 'second.pdf']);
+    expect(wrapper.text()).toContain('已提交财务审核');
   });
 
   it('BossSignListView lists pending vouchers and VoucherDetailSignView completes 3-step sign and reject validation', async () => {
@@ -468,6 +593,7 @@ describe('Task 9: Image compression, SignaturePad, VoucherCreateView, BossSignLi
       hasBossSignature: true,
     };
 
+    let bossSignAttempts = 0;
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       const method = (init?.method ?? 'GET').toUpperCase();
@@ -490,11 +616,15 @@ describe('Task 9: Image compression, SignaturePad, VoucherCreateView, BossSignLi
         return new Response(new Blob(['png'], { type: 'image/png' }), { status: 200 });
       }
       if (url === '/api/vouchers/v-boss-1/boss-sign' && method === 'POST') {
+        bossSignAttempts += 1;
         const body = JSON.parse(String(init?.body || '{}'));
         if (body.action === 'reject') {
           return jsonResponse({
             voucher: { ...pendingVoucher, status: 'rejected', bossRemark: body.comment, version: 3 },
           });
+        }
+        if (bossSignAttempts === 1) {
+          return jsonResponse({ error: 'CONFLICT', message: '单据版本冲突，请刷新后重试' }, 409);
         }
         return jsonResponse({ voucher: signedVoucher });
       }
@@ -554,6 +684,16 @@ describe('Task 9: Image compression, SignaturePad, VoucherCreateView, BossSignLi
     await canvas.trigger('pointerdown', { pointerId: 3, clientX: 20, clientY: 20, button: 0 });
     await canvas.trigger('pointermove', { pointerId: 3, clientX: 140, clientY: 80 });
     await canvas.trigger('pointerup', { pointerId: 3, clientX: 140, clientY: 80 });
+
+    // First sign attempt returns 409: error must render inside the open SignaturePad dialog
+    await detailWrapper.find('[data-testid="sig-confirm-btn"]').trigger('click');
+    await flushPromises();
+    const sigAlert = detailWrapper.find('[data-testid="sig-error-alert"]');
+    expect(sigAlert.exists()).toBe(true);
+    expect(sigAlert.text()).toContain('单据版本冲突');
+    expect(detailWrapper.find('dialog').attributes('open')).toBeDefined();
+
+    // Retry sign attempt succeeds and closes dialog
     await detailWrapper.find('[data-testid="sig-confirm-btn"]').trigger('click');
     await flushPromises();
 

@@ -27,6 +27,7 @@ const errorMsg = ref('');
 const successMsg = ref('');
 
 const signaturePadOpen = ref(false);
+const signError = ref('');
 const rejectPanelOpen = ref(false);
 const rejectComment = ref('');
 const invoiceDialogRef = ref<HTMLDialogElement | null>(null);
@@ -135,9 +136,15 @@ async function fetchDetail(id: string): Promise<void> {
   }
 }
 
+function openSignaturePad(): void {
+  signError.value = '';
+  signaturePadOpen.value = true;
+}
+
 async function handleSignConfirm(signatureDataUrl: string): Promise<void> {
   if (!voucher.value || submitting.value) return;
   submitting.value = true;
+  signError.value = '';
   errorMsg.value = '';
   successMsg.value = '';
   try {
@@ -157,7 +164,7 @@ async function handleSignConfirm(signatureDataUrl: string): Promise<void> {
     successMsg.value = '签批完成！单据已批准并通知财务安排打款。';
     void loadProtectedAssets(res.voucher);
   } catch (err) {
-    errorMsg.value =
+    signError.value =
       err instanceof ApiError ? err.message : err instanceof Error ? err.message : '签批提交失败';
   } finally {
     submitting.value = false;
@@ -572,7 +579,7 @@ onUnmounted(() => {
             data-testid="boss-open-sign-btn"
             class="min-h-[44px] flex-1 px-5 py-2.5 text-sm font-bold text-white bg-brand hover:bg-brand-hover rounded-sm shadow-sm"
             :disabled="submitting"
-            @click="signaturePadOpen = true"
+            @click="openSignaturePad"
           >
             立即手写签字
           </button>
@@ -583,7 +590,10 @@ onUnmounted(() => {
       <SignaturePad
         v-model:open="signaturePadOpen"
         :submitting="submitting"
+        :error-message="signError"
         title="老板手写签批"
+        @clear-error="signError = ''"
+        @cancel="signError = ''"
         @confirm="handleSignConfirm"
       />
 
