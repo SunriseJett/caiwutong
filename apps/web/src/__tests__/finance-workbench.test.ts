@@ -230,11 +230,12 @@ describe('Finance workbench, InvoiceViewer, PrintPreviewModal, VoucherDrawer, an
     );
     expect(watermarkCheckbox.element.checked).toBe(true);
 
-    // Preview fetch should request showReprintWatermark=true
-    expect(fetchSpy).toHaveBeenCalledWith(
-      expect.stringContaining('showReprintWatermark=true'),
-      expect.anything(),
+    // Preview fetch should request showReprintWatermark=true exactly once on open
+    const initialPreviewCalls = fetchSpy.mock.calls.filter(([u]) =>
+      String(u).includes('/print-preview'),
     );
+    expect(initialPreviewCalls).toHaveLength(1);
+    expect(String(initialPreviewCalls[0]?.[0])).toContain('showReprintWatermark=true');
 
     // Toggle watermark off -> should re-fetch preview with showReprintWatermark=false
     await watermarkCheckbox.setValue(false);
@@ -435,7 +436,7 @@ describe('Finance workbench, InvoiceViewer, PrintPreviewModal, VoucherDrawer, an
     );
   });
 
-  it('VoucherDrawer validates reject comment, approves pending_finance, reminds pending_boss, and uploads payment receipt on mark-paid', async () => {
+  it('VoucherDrawer validates reject comment, approves pending_finance, and reminds pending_boss', async () => {
     const auth = useAuthStore();
     auth.user.value = makeFinanceUser();
     auth.initialized.value = true;
@@ -469,14 +470,6 @@ describe('Finance workbench, InvoiceViewer, PrintPreviewModal, VoucherDrawer, an
           },
         });
       }
-      if (url === '/api/vouchers/v-flow-1/attachments' && init?.method === 'POST') {
-        return jsonResponse({ attachment: { id: 'att-rec-1' }, duplicateWarning: false }, 201);
-      }
-      if (url === '/api/vouchers/v-flow-1/mark-paid' && init?.method === 'POST') {
-        return jsonResponse({
-          voucher: { ...pendingVoucher, status: 'paid', version: 4 },
-        });
-      }
       return jsonResponse({}, 404);
     });
     globalThis.fetch = fetchSpy as typeof fetch;
@@ -504,6 +497,275 @@ describe('Finance workbench, InvoiceViewer, PrintPreviewModal, VoucherDrawer, an
     await wrapper.get('[data-testid="remind-boss-btn"]').trigger('click');
     await flushPromises();
     expect(wrapper.text()).toContain('已向老板发送催办提醒');
+  });
+
+  it('VoucherDrawer uploads payment receipt and marks approved voucher as paid', async () => {
+    const auth = useAuthStore();
+    auth.user.value = makeFinanceUser();
+    auth.initialized.value = true;
+
+    const approvedVoucher = makeVoucher({
+      id: 'v-pay-1',
+      status: 'approved',
+      attachments: [],
+      version: 3,
+    });
+
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/vouchers/v-pay-1') {
+        return jsonResponse({ voucher: approvedVoucher });
+      }
+      if (url === '/api/vouchers/v-pay-1/attachments' && init?.method === 'POST') {
+        return jsonResponse(
+          {
+            attachment: {
+              id: 'att-rec-1',
+              voucherId: 'v-pay-1',
+              kind: 'payment_receipt',
+              originalName: 'bank-receipt.png',
+              mimeType: 'image/png',
+              fileSize: 1024,
+              fileHash: 'rec-hash',
+              hasThumb: false,
+              uploadedBy: 'user-finance-1',
+              createdAt: '2026-12-18T11:00:00.000Z',
+            },
+            duplicateWarning: false,
+          },
+          201,
+        );
+      }
+      if (url === '/api/vouchers/v-pay-1/mark-paid' && init?.method === 'POST') {
+        return jsonResponse({
+          voucher: {
+            ...approvedVoucher,
+            status: 'paid',
+            paymentRefNo: 'CCB-20261218-88',
+            version: 4,
+          },
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+    globalThis.fetch = fetchSpy as typeof fetch;
+
+    const wrapper = mount(VoucherDrawer, {
+      props: {
+        open: true,
+        voucherId: 'v-pay-1',
+        initialVoucher: approvedVoucher,
+      },
+    });
+    await flushPromises();
+
+    await wrapper.get('#payment-ref-no').setValue('CCB-20261218-88');
+
+    const fileInput = wrapper.get<HTMLInputElement>('#payment-receipt-file');
+    const receipt = new File(['png-bytes'], 'bank-receipt.png', { type: 'image/png' });
+    Object.defineProperty(fileInput.element, 'files', {
+      value: [receipt],
+      configurable: true,
+    });
+    await fileInput.trigger('change');
+
+    await wrapper.get('[data-testid="mark-paid-btn"]').trigger('click');
+    await flushPromises();
+
+    const uploadCall = fetchSpy.mock.calls.find(([u]) => String(u).includes('/attachments'));
+    expect(uploadCall).toBeTruthy();
+    const formData = uploadCall?.[1]?.body as FormData;
+    expect(formData.get('kind')).toBe('payment_receipt');
+    expect((formData.get('file') as File).name).toBe('bank-receipt.png');
+
+    const markPaidCall = fetchSpy.mock.calls.find(([u]) => String(u).includes('/mark-paid'));
+    expect(markPaidCall).toBeTruthy();
+    expect(JSON.parse(String(markPaidCall?.[1]?.body))).toMatchObject({
+      version: 3,
+      paymentRefNo: 'CCB-20261218-88',
+    });
+
+    expect(wrapper.text()).toContain('已标记打款并完成归档');
+    expect(wrapper.text()).toContain('已打款归档');
+  });
+
+  it('VoucherDrawer clears receipt selection and refreshes voucher if upload succeeds before mark-paid 409 conflict', async () => {
+    const auth = useAuthStore();
+    auth.user.value = makeFinanceUser();
+    auth.initialized.value = true;
+
+    const approvedVoucher = makeVoucher({
+      id: 'v-pay-conflict',
+      status: 'approved',
+      attachments: [],
+      version: 2,
+    });
+    const refreshedVoucher = {
+      ...approvedVoucher,
+      version: 3,
+      attachments: [
+        {
+          id: 'att-rec-2',
+          voucherId: 'v-pay-conflict',
+          kind: 'payment_receipt' as const,
+          originalName: 'receipt.png',
+          mimeType: 'image/png',
+          fileSize: 512,
+          fileHash: 'h2',
+          hasThumb: false,
+          uploadedBy: 'user-finance-1',
+          createdAt: '2026-12-18T11:05:00.000Z',
+        },
+      ],
+    };
+
+    let getCount = 0;
+    let uploadCount = 0;
+    let markPaidCount = 0;
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/vouchers/v-pay-conflict') {
+        getCount += 1;
+        return jsonResponse({ voucher: getCount === 1 ? approvedVoucher : refreshedVoucher });
+      }
+      if (url === '/api/vouchers/v-pay-conflict/attachments' && init?.method === 'POST') {
+        uploadCount += 1;
+        return jsonResponse({ attachment: refreshedVoucher.attachments[0], duplicateWarning: false }, 201);
+      }
+      if (url === '/api/vouchers/v-pay-conflict/mark-paid' && init?.method === 'POST') {
+        markPaidCount += 1;
+        if (markPaidCount === 1) {
+          return jsonResponse({ error: 'CONFLICT', message: '单据版本冲突，请刷新后重试' }, 409);
+        }
+        return jsonResponse({ voucher: { ...refreshedVoucher, status: 'paid', version: 4 } });
+      }
+      if (url.includes('/api/attachments/')) {
+        return new Response(new Blob(['img'], { type: 'image/png' }), {
+          status: 200,
+          headers: { 'Content-Type': 'image/png' },
+        });
+      }
+      return jsonResponse({}, 404);
+    }) as typeof fetch;
+
+    const wrapper = mount(VoucherDrawer, {
+      props: {
+        open: true,
+        voucherId: 'v-pay-conflict',
+        initialVoucher: approvedVoucher,
+      },
+    });
+    await flushPromises();
+
+    const fileInput = wrapper.get<HTMLInputElement>('#payment-receipt-file');
+    const receipt = new File(['png'], 'receipt.png', { type: 'image/png' });
+    Object.defineProperty(fileInput.element, 'files', {
+      value: [receipt],
+      configurable: true,
+    });
+    await fileInput.trigger('change');
+
+    // First click: upload succeeds, mark-paid fails with 409 -> clears receipt & refreshes voucher
+    await wrapper.get('[data-testid="mark-paid-btn"]').trigger('click');
+    await flushPromises();
+
+    expect(uploadCount).toBe(1);
+    expect(markPaidCount).toBe(1);
+    expect(getCount).toBe(2);
+    expect(wrapper.text()).toContain('单据版本冲突');
+
+    // Retry click: should NOT re-upload receipt and should succeed with refreshed version 3
+    await wrapper.get('[data-testid="mark-paid-btn"]').trigger('click');
+    await flushPromises();
+
+    expect(uploadCount).toBe(1);
+    expect(markPaidCount).toBe(2);
+    expect(wrapper.text()).toContain('已标记打款并完成归档');
+  });
+
+  it('InvoiceViewer preserves zoom and rotation when attachments array refreshes with same active ID', async () => {
+    const fetchSpy = vi.fn(async () => {
+      return new Response(new Blob(['img'], { type: 'image/png' }), {
+        status: 200,
+        headers: { 'Content-Type': 'image/png' },
+      });
+    });
+    globalThis.fetch = fetchSpy as typeof fetch;
+
+    const att = {
+      id: 'att-same-1',
+      voucherId: 'v-1',
+      kind: 'invoice' as const,
+      originalName: 'invoice.png',
+      mimeType: 'image/png',
+      fileSize: 1024,
+      fileHash: 'hash-1',
+      hasThumb: false,
+      duplicateWarning: false,
+      uploadedBy: 'user-hr-1',
+      createdAt: '2026-12-18T08:00:00.000Z',
+    };
+
+    const wrapper = mount(InvoiceViewer, {
+      props: { attachments: [att] },
+    });
+    await flushPromises();
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    await wrapper.get('button[aria-label="放大发票"]').trigger('click');
+    await wrapper.get('[data-testid="rotate-cw-btn"]').trigger('click');
+
+    const viewport = wrapper.get('[data-testid="invoice-media-transform"]');
+    expect(viewport.attributes('data-rotation')).toBe('90');
+    expect(viewport.attributes('style')).toContain('scale(1.25)');
+
+    // Parent refreshes voucher and passes a new array with cloned attachment object (same id)
+    await wrapper.setProps({ attachments: [{ ...att }] });
+    await flushPromises();
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(viewport.attributes('data-rotation')).toBe('90');
+    expect(viewport.attributes('style')).toContain('scale(1.25)');
+  });
+
+  it('PrintPreviewModal clears stale preview HTML when preview fetch fails or voucher switches', async () => {
+    let shouldFail = false;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/print-preview')) {
+        if (shouldFail) {
+          return jsonResponse({ error: 'INTERNAL', message: '渲染失败' }, 500);
+        }
+        return new Response('<html><body><h1>第一张单据预览</h1></body></html>', {
+          status: 200,
+          headers: { 'Content-Type': 'text/html; charset=utf-8' },
+        });
+      }
+      return jsonResponse({}, 404);
+    }) as typeof fetch;
+
+    const v1 = makeVoucher({ id: 'v-p-1', printCount: 0 });
+    const v2 = makeVoucher({ id: 'v-p-2', printCount: 0 });
+
+    const wrapper = mount(PrintPreviewModal, {
+      props: { open: true, voucher: v1 },
+    });
+    await flushPromises();
+
+    const iframe = wrapper.get('iframe');
+    expect(iframe.attributes('srcdoc')).toContain('第一张单据预览');
+    expect(wrapper.get<HTMLButtonElement>('[data-testid="direct-print-btn"]').element.disabled).toBe(false);
+
+    // Switch to v2 while backend returns error -> stale v1 HTML must be cleared & direct-print disabled
+    shouldFail = true;
+    await wrapper.setProps({ voucher: v2 });
+    await flushPromises();
+
+    expect(wrapper.text()).toContain('渲染失败');
+    expect(wrapper.get('iframe').attributes('srcdoc')).toBe('');
+    expect(wrapper.get<HTMLButtonElement>('[data-testid="direct-print-btn"]').element.disabled).toBe(true);
   });
 
   it('FinanceWorkbenchView supports keyboard ArrowDown/ArrowUp row navigation', async () => {

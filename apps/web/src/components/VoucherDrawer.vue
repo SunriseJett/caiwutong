@@ -120,10 +120,7 @@ async function loadVoucherDetail(id: string | null): Promise<void> {
   reviewComment.value = '';
   paymentRefNo.value = '';
   paymentComment.value = '';
-  receiptFile.value = null;
-  if (receiptInputRef.value) {
-    receiptInputRef.value.value = '';
-  }
+  clearReceiptSelection();
 
   if (!id || !props.open) {
     detail.value = null;
@@ -274,32 +271,54 @@ async function uploadPaymentReceipt(voucherId: string, file: File): Promise<void
   });
 }
 
+function clearReceiptSelection(): void {
+  receiptFile.value = null;
+  if (receiptInputRef.value) {
+    receiptInputRef.value.value = '';
+  }
+}
+
+async function refreshVoucherQuietly(voucherId: string): Promise<void> {
+  try {
+    const refreshed = await apiFetch<{ voucher: VoucherDTO }>(
+      `/api/vouchers/${encodeURIComponent(voucherId)}`,
+    );
+    detail.value = refreshed.voucher;
+    emit('updated', refreshed.voucher);
+  } catch {
+    // Keep the primary action error visible if refresh fails
+  }
+}
+
 async function handleMarkPaid(): Promise<void> {
   if (!detail.value || submitting.value) return;
+  const targetVoucherId = detail.value.id;
+  const targetVersion = detail.value.version;
   submitting.value = true;
   errorMsg.value = '';
   successMsg.value = '';
+  let receiptUploaded = false;
+
   try {
     if (receiptFile.value) {
-      await uploadPaymentReceipt(detail.value.id, receiptFile.value);
+      await uploadPaymentReceipt(targetVoucherId, receiptFile.value);
+      receiptUploaded = true;
+      clearReceiptSelection();
     }
 
     const res = await apiFetch<{ voucher: VoucherDTO }>(
-      `/api/vouchers/${encodeURIComponent(detail.value.id)}/mark-paid`,
+      `/api/vouchers/${encodeURIComponent(targetVoucherId)}/mark-paid`,
       {
         method: 'POST',
         body: JSON.stringify({
-          version: detail.value.version,
+          version: targetVersion,
           paymentRefNo: paymentRefNo.value.trim() || undefined,
           comment: paymentComment.value.trim() || undefined,
         }),
       },
     );
     detail.value = res.voucher;
-    receiptFile.value = null;
-    if (receiptInputRef.value) {
-      receiptInputRef.value.value = '';
-    }
+    clearReceiptSelection();
     successMsg.value = isNegativeTravel.value
       ? '已确认收款退回并完成归档'
       : '已标记打款并完成归档';
@@ -311,6 +330,9 @@ async function handleMarkPaid(): Promise<void> {
         : err instanceof Error
           ? err.message
           : '结算操作失败';
+    if (receiptUploaded) {
+      await refreshVoucherQuietly(targetVoucherId);
+    }
   } finally {
     submitting.value = false;
   }
@@ -327,10 +349,7 @@ async function handleUploadExtraReceipt(): Promise<void> {
       `/api/vouchers/${encodeURIComponent(detail.value.id)}`,
     );
     detail.value = refreshed.voucher;
-    receiptFile.value = null;
-    if (receiptInputRef.value) {
-      receiptInputRef.value.value = '';
-    }
+    clearReceiptSelection();
     successMsg.value = '回单附件已补充上传';
     emit('updated', refreshed.voucher);
   } catch (err) {

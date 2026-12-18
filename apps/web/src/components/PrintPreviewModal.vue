@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref, watch } from 'vue';
+import { nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import type { PaperSize, VoucherDTO } from '@caiwutong/shared';
 import { ApiError, apiFetch, apiFetchRaw } from '../lib/api';
 import { extractDownloadFilename, triggerBlobDownload } from '../lib/voucher-format';
@@ -73,6 +73,7 @@ async function fetchPreview(): Promise<void> {
   }
   const seq = ++previewSeq;
   loadingPreview.value = true;
+  previewHtml.value = '';
   errorMsg.value = '';
   try {
     const query = new URLSearchParams({
@@ -86,6 +87,7 @@ async function fetchPreview(): Promise<void> {
     previewHtml.value = html;
   } catch (err) {
     if (seq !== previewSeq) return;
+    previewHtml.value = '';
     errorMsg.value =
       err instanceof ApiError
         ? err.message
@@ -111,16 +113,25 @@ function syncDialogOpenState(isOpen: boolean): void {
   }
 }
 
+let suppressParamWatch = false;
+
 watch(
   () => [props.open, props.voucher?.id] as const,
-  ([isOpen]) => {
+  async ([isOpen]) => {
+    previewSeq += 1;
+    previewHtml.value = '';
+    errorMsg.value = '';
     if (isOpen && props.voucher) {
+      suppressParamWatch = true;
       paperSize.value = props.defaultPaperSize;
       showReprintWatermark.value =
         props.voucher.printCount >= 1 && props.defaultShowWatermark !== false;
       syncDialogOpenState(true);
       void fetchPreview();
+      await nextTick();
+      suppressParamWatch = false;
     } else {
+      loadingPreview.value = false;
       syncDialogOpenState(false);
     }
   },
@@ -128,6 +139,7 @@ watch(
 );
 
 watch([paperSize, showReprintWatermark], () => {
+  if (suppressParamWatch) return;
   if (props.open && props.voucher) {
     void fetchPreview();
   }

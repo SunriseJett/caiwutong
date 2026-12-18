@@ -97,11 +97,14 @@ watch(
 );
 
 watch(
-  activeAttachment,
-  (att) => {
+  () => activeAttachment.value?.id ?? '',
+  (nextId, prevId) => {
+    if (nextId === prevId && nextId !== '') {
+      return;
+    }
     zoom.value = 1;
     rotationDeg.value = 0;
-    void loadAttachmentBlob(att);
+    void loadAttachmentBlob(activeAttachment.value);
   },
   { immediate: true },
 );
