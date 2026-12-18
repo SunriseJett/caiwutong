@@ -795,6 +795,7 @@ function paymentMethodText(value: unknown): string {
             <div class="flex flex-wrap items-center gap-2">
               <input
                 ref="receiptInputRef"
+                data-testid="extra-receipt-file"
                 type="file"
                 accept="image/*,application/pdf"
                 class="flex-1 text-xs text-slate-600"
@@ -802,6 +803,7 @@ function paymentMethodText(value: unknown): string {
               />
               <button
                 type="button"
+                data-testid="upload-extra-receipt-btn"
                 :disabled="!receiptFile || submitting"
                 class="px-3 py-1.5 text-xs font-medium text-brand bg-white border border-brand/30 rounded-sm hover:bg-brand-light disabled:opacity-50"
                 @click="handleUploadExtraReceipt"

@@ -837,4 +837,94 @@ describe('Finance workbench, InvoiceViewer, PrintPreviewModal, VoucherDrawer, an
     expect(res.headers.get('Content-Type')).toBe('application/pdf');
     expect(calls).toBe(2);
   });
+
+  it('VoucherDrawer uploads supplementary payment receipt for paid voucher without calling mark-paid', async () => {
+    const auth = useAuthStore();
+    auth.user.value = makeFinanceUser();
+    auth.initialized.value = true;
+
+    const paidVoucher = makeVoucher({
+      id: 'v-paid-extra',
+      status: 'paid',
+      attachments: [],
+      version: 5,
+    });
+    const extraAttachment = {
+      id: 'att-extra-1',
+      voucherId: 'v-paid-extra',
+      kind: 'payment_receipt' as const,
+      originalName: 'extra-receipt.pdf',
+      mimeType: 'application/pdf',
+      fileSize: 2048,
+      fileHash: 'extra-hash',
+      hasThumb: false,
+      duplicateWarning: false,
+      uploadedBy: 'user-finance-1',
+      createdAt: '2026-12-18T12:00:00.000Z',
+    };
+
+    let getCount = 0;
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/vouchers/v-paid-extra') {
+        getCount += 1;
+        return jsonResponse({
+          voucher:
+            getCount === 1
+              ? paidVoucher
+              : { ...paidVoucher, attachments: [extraAttachment] },
+        });
+      }
+      if (url === '/api/vouchers/v-paid-extra/attachments' && init?.method === 'POST') {
+        return jsonResponse({ attachment: extraAttachment, duplicateWarning: false }, 201);
+      }
+      if (url === '/api/attachments/att-extra-1/file') {
+        return new Response(new Blob(['%PDF-1.4'], { type: 'application/pdf' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/pdf' },
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+    globalThis.fetch = fetchSpy as typeof fetch;
+
+    const wrapper = mount(VoucherDrawer, {
+      props: {
+        open: true,
+        voucherId: 'v-paid-extra',
+        initialVoucher: paidVoucher,
+      },
+    });
+    await flushPromises();
+
+    const uploadBtn = wrapper.get<HTMLButtonElement>('[data-testid="upload-extra-receipt-btn"]');
+    expect(uploadBtn.element.disabled).toBe(true);
+
+    const fileInput = wrapper.get<HTMLInputElement>('[data-testid="extra-receipt-file"]');
+    const file = new File(['%PDF-1.4'], 'extra-receipt.pdf', { type: 'application/pdf' });
+    Object.defineProperty(fileInput.element, 'files', {
+      value: [file],
+      configurable: true,
+    });
+    await fileInput.trigger('change');
+
+    expect(uploadBtn.element.disabled).toBe(false);
+    await uploadBtn.trigger('click');
+    await flushPromises();
+
+    const uploadCall = fetchSpy.mock.calls.find(([u]) => String(u).includes('/attachments'));
+    expect(uploadCall).toBeTruthy();
+    const formData = uploadCall?.[1]?.body as FormData;
+    expect(formData.get('kind')).toBe('payment_receipt');
+    expect((formData.get('file') as File).name).toBe('extra-receipt.pdf');
+
+    expect(fetchSpy.mock.calls.some(([u]) => String(u).includes('/mark-paid'))).toBe(false);
+    expect(getCount).toBe(2);
+    expect(wrapper.text()).toContain('回单附件已补充上传');
+    expect(wrapper.text()).toContain('extra-receipt.pdf');
+    expect(uploadBtn.element.disabled).toBe(true);
+    expect(wrapper.emitted('updated')?.[0]).toEqual([
+      { ...paidVoucher, attachments: [extraAttachment] },
+    ]);
+  });
 });
