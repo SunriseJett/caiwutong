@@ -7,13 +7,14 @@ import {
 } from 'vue-router';
 import type { UserRole } from '@caiwutong/shared';
 import { getDefaultRouteForUser, useAuthStore } from './lib/auth-store';
-import BossSignListView from './views/BossSignListView.vue';
-import FinanceWorkbenchView from './views/FinanceWorkbenchView.vue';
-import LedgerView from './views/LedgerView.vue';
 import LoginView from './views/LoginView.vue';
-import SettingsView from './views/SettingsView.vue';
 import VoucherCreateView from './views/VoucherCreateView.vue';
-import VoucherDetailSignView from './views/VoucherDetailSignView.vue';
+
+const FinanceWorkbenchView = () => import('./views/FinanceWorkbenchView.vue');
+const LedgerView = () => import('./views/LedgerView.vue');
+const BossSignListView = () => import('./views/BossSignListView.vue');
+const VoucherDetailSignView = () => import('./views/VoucherDetailSignView.vue');
+const SettingsView = () => import('./views/SettingsView.vue');
 
 declare module 'vue-router' {
   interface RouteMeta {

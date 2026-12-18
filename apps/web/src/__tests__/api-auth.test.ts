@@ -604,6 +604,32 @@ describe('qrcode-svg and UI shell components', () => {
         }
         if (url === '/api/vouchers/v-99') {
           voucherAttempts += 1;
+          if (voucherAttempts === 1) {
+            return jsonResponse({
+              voucher: {
+                id: 'v-99',
+                voucherNo: 'FY-20261218-099',
+                type: 'expense',
+                templateVersion: '1.0',
+                status: 'pending_boss',
+                applicantId: 'u-hr',
+                applicantName: '张敏',
+                department: '综合部',
+                title: '测试单据',
+                occurredDate: '2026-12-18',
+                totalAmountCents: 1000,
+                totalAmountUpper: '壹拾元整',
+                formData: {},
+                printCount: 0,
+                version: 1,
+                createdAt: '2026-12-18T00:00:00.000Z',
+                updatedAt: '2026-12-18T00:00:00.000Z',
+                items: [],
+                attachments: [],
+                approvalLogs: [],
+              },
+            }, 200);
+          }
           return jsonResponse({ error: 'UNAUTHORIZED', message: 'expired' }, 401);
         }
         if (url === '/api/auth/refresh') {
@@ -627,7 +653,7 @@ describe('qrcode-svg and UI shell components', () => {
     await expect(apiFetch('/api/vouchers/v-99')).rejects.toBeInstanceOf(ApiError);
     await flushPromises();
 
-    expect(voucherAttempts).toBe(1);
+    expect(voucherAttempts).toBe(2);
     expect(router.currentRoute.value.path).toBe('/login');
     expect(router.currentRoute.value.query.redirect).toBe('/vouchers/v-99?from=push');
     wrapper.unmount();
