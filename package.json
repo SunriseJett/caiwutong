@@ -1,0 +1,18 @@
+{
+  "name": "caiwutong",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build": "npm --workspaces --if-present run build",
+    "test": "npm --workspaces --if-present test",
+    "typecheck": "npm --workspaces --if-present run typecheck"
+  }
+}
