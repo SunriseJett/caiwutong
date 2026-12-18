@@ -352,6 +352,100 @@ describe('Pluggable Async Notification Engine, Settings, WW_verify & APK Version
     });
   });
 
+  it('WeComProvider throws instead of broadcasting @all when targetUsers is empty or lacks wecomUserId, and NotifyQueue logs failed', async () => {
+    const fetchMock = vi.fn(async () => {
+      return new Response(JSON.stringify({ errcode: 0, errmsg: 'ok', access_token: 'tok' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+
+    const provider = new WeComProvider(
+      {
+        corpId: 'ww1234567890',
+        agentId: '1000002',
+        secret: 'super-secret-value',
+      },
+      fetchMock as unknown as typeof fetch,
+    );
+
+    const baseMessage: NotifyMessage = {
+      voucherId: 'v-101',
+      voucherNo: 'FY-20261218-010',
+      event: 'submit',
+      fromStatus: 'draft',
+      toStatus: 'pending_finance',
+      title: '待财务审核：FY-20261218-010',
+      description: '测试单据',
+      urlPath: '/vouchers/v-101?from=push',
+      targetUsers: [],
+      createdAt: '2026-12-18T10:00:00.000Z',
+    };
+
+    await expect(provider.send(baseMessage)).rejects.toThrow('未找到可推送的企业微信接收人');
+    await expect(
+      provider.send({
+        ...baseMessage,
+        targetUsers: [
+          {
+            id: 'u-fin',
+            username: 'finance',
+            realName: '李会计',
+            wecomUserId: null,
+          },
+        ],
+      }),
+    ).rejects.toThrow('未找到可推送的企业微信接收人');
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // End-to-end via NotifyQueue with notifyChannel = 'wecom' and no wecomUserId configured
+    const dataDir = createTempDir();
+    vi.stubGlobal('fetch', fetchMock);
+    const app = await buildApp({ dataDir, demoSeed: true });
+
+    try {
+      const admin = await loginAs(app, 'admin');
+      const hr = await loginAs(app, 'hr');
+
+      const putRes = await app.inject({
+        method: 'PUT',
+        url: '/api/settings',
+        headers: { authorization: `Bearer ${admin.accessToken}` },
+        payload: {
+          notifyChannel: 'wecom',
+          wecomCorpId: 'ww1234567890',
+          wecomAgentId: '1000002',
+          wecomSecret: 'super-secret-value',
+        },
+      });
+      expect(putRes.statusCode).toBe(200);
+
+      const draft = await createDraftVoucher(app, hr.accessToken, '企微无接收人日志测试');
+      const submitRes = await app.inject({
+        method: 'POST',
+        url: `/api/vouchers/${draft.id}/submit`,
+        headers: { authorization: `Bearer ${hr.accessToken}` },
+        payload: { version: draft.version },
+      });
+      expect(submitRes.statusCode).toBe(200);
+
+      await app.notifyQueue!.drain();
+
+      expect(fetchMock).not.toHaveBeenCalled();
+      const logs = app.appDb.db
+        .select()
+        .from(notificationLogs)
+        .where(eq(notificationLogs.voucherId, draft.id))
+        .all();
+      expect(logs).toHaveLength(1);
+      expect(logs[0]!.channel).toBe('wecom');
+      expect(logs[0]!.status).toBe('failed');
+      expect(logs[0]!.errorMsg).toContain('未找到可推送的企业微信接收人');
+    } finally {
+      await app.close();
+    }
+  });
+
   it('WebhookProvider sends WeCom markdown message dynamically when notifyChannel is webhook', async () => {
     const dataDir = createTempDir();
     const webhookRequests: Array<{ url: string; body: Record<string, unknown> }> = [];

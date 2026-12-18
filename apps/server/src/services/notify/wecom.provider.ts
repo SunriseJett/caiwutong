@@ -82,14 +82,17 @@ export class WeComProvider implements NotificationProvider {
   }
 
   async send(message: NotifyMessage): Promise<void> {
+    const recipients = message.targetUsers
+      .map((u) => u.wecomUserId?.trim())
+      .filter((id): id is string => Boolean(id));
+    if (recipients.length === 0) {
+      throw new Error('未找到可推送的企业微信接收人');
+    }
+    const touser = Array.from(new Set(recipients)).join('|');
+
     const token = await this.getAccessToken();
     const baseUrl = this.getBaseUrl();
     const sendUrl = `${baseUrl}/cgi-bin/message/send?access_token=${encodeURIComponent(token)}`;
-
-    const recipients = message.targetUsers
-      .map((u) => u.wecomUserId?.trim() || u.username?.trim())
-      .filter((id): id is string => Boolean(id));
-    const touser = recipients.length > 0 ? Array.from(new Set(recipients)).join('|') : '@all';
 
     const trimmedAgentId = this.config.agentId.trim();
     const agentid = /^\d+$/.test(trimmedAgentId) ? Number.parseInt(trimmedAgentId, 10) : trimmedAgentId;
