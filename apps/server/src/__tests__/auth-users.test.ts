@@ -1,0 +1,443 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import Database from 'better-sqlite3';
+import { afterEach, describe, expect, it } from 'vitest';
+import { buildApp } from '../app.js';
+import { initDb, vacuumBackup } from '../db/index.js';
+import { DEMO_SEED_ACCOUNTS } from '../db/seed.js';
+
+const tempDirs: string[] = [];
+
+function createTempDir(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'caiwutong-auth-test-'));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir && fs.existsSync(dir)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+function parseSetCookies(header: string | string[] | undefined): Record<string, { value: string; raw: string }> {
+  const list = Array.isArray(header) ? header : header ? [header] : [];
+  const result: Record<string, { value: string; raw: string }> = {};
+  for (const item of list) {
+    const [pair] = item.split(';');
+    if (!pair) continue;
+    const eqIdx = pair.indexOf('=');
+    if (eqIdx === -1) continue;
+    const name = pair.slice(0, eqIdx).trim();
+    const value = pair.slice(eqIdx + 1).trim();
+    result[name] = { value, raw: item };
+  }
+  return result;
+}
+
+describe('Auth, Refresh Token Rotation, RBAC & SQLite Backup', () => {
+  it('seeds demo accounts (admin, boss, finance, hr) when demoSeed is enabled', async () => {
+    const dataDir = createTempDir();
+    const app = await buildApp({ dataDir, demoSeed: true });
+
+    try {
+      const adminSeed = DEMO_SEED_ACCOUNTS.find((a) => a.username === 'admin');
+      expect(adminSeed).toBeDefined();
+
+      const loginRes = await app.inject({
+        method: 'POST',
+        url: '/api/auth/login',
+        payload: {
+          username: 'admin',
+          password: adminSeed!.password,
+          clientType: 'android',
+        },
+      });
+      expect(loginRes.statusCode).toBe(200);
+      const { accessToken } = loginRes.json<{ accessToken: string }>();
+
+      const usersRes = await app.inject({
+        method: 'GET',
+        url: '/api/users',
+        headers: {
+          authorization: `Bearer ${accessToken}`,
+        },
+      });
+      expect(usersRes.statusCode).toBe(200);
+      const { users } = usersRes.json<{ users: Array<{ username: string; roles: string[] }> }>();
+      const usernames = users.map((u) => u.username);
+      expect(usernames).toEqual(expect.arrayContaining(['admin', 'boss', 'finance', 'hr']));
+
+      // Verify each demo user can actually log in
+      for (const account of DEMO_SEED_ACCOUNTS) {
+        const res = await app.inject({
+          method: 'POST',
+          url: '/api/auth/login',
+          payload: {
+            username: account.username,
+            password: account.password,
+            clientType: 'android',
+          },
+        });
+        expect(res.statusCode).toBe(200);
+      }
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('supports web HttpOnly cookie login and android bearer login', async () => {
+    const dataDir = createTempDir();
+    const app = await buildApp({ dataDir, demoSeed: true });
+
+    try {
+      const bossSeed = DEMO_SEED_ACCOUNTS.find((a) => a.username === 'boss')!;
+
+      // Web cookie mode
+      const webRes = await app.inject({
+        method: 'POST',
+        url: '/api/auth/login',
+        payload: {
+          username: 'boss',
+          password: bossSeed.password,
+          clientType: 'web',
+        },
+      });
+      expect(webRes.statusCode).toBe(200);
+      const cookies = parseSetCookies(webRes.headers['set-cookie']);
+      expect(cookies['cwt_access']?.value).toBeTruthy();
+      expect(cookies['cwt_refresh']?.value).toBeTruthy();
+      expect(cookies['cwt_access']?.raw).toContain('HttpOnly');
+      expect(cookies['cwt_refresh']?.raw).toContain('HttpOnly');
+      expect(cookies['cwt_access']?.raw).toContain('SameSite=Lax');
+
+      const meCookieRes = await app.inject({
+        method: 'GET',
+        url: '/api/auth/me',
+        headers: {
+          cookie: `cwt_access=${cookies['cwt_access']!.value}`,
+        },
+      });
+      expect(meCookieRes.statusCode).toBe(200);
+      expect(meCookieRes.json<{ user: { username: string } }>().user.username).toBe('boss');
+
+      // Android bearer mode
+      const androidRes = await app.inject({
+        method: 'POST',
+        url: '/api/auth/login',
+        payload: {
+          username: 'boss',
+          password: bossSeed.password,
+          clientType: 'android',
+          deviceName: 'Xiaomi 14',
+        },
+      });
+      expect(androidRes.statusCode).toBe(200);
+      const body = androidRes.json<{ accessToken: string; refreshToken: string; user: { username: string } }>();
+      expect(body.accessToken).toBeTruthy();
+      expect(body.refreshToken).toBeTruthy();
+      expect(body.user.username).toBe('boss');
+
+      const meBearerRes = await app.inject({
+        method: 'GET',
+        url: '/api/auth/me',
+        headers: {
+          authorization: `Bearer ${body.accessToken}`,
+        },
+      });
+      expect(meBearerRes.statusCode).toBe(200);
+      expect(meBearerRes.json<{ user: { username: string } }>().user.username).toBe('boss');
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('rotates refresh tokens, detects reuse with 401, and supports admin token revocation', async () => {
+    const dataDir = createTempDir();
+    const app = await buildApp({ dataDir, demoSeed: true });
+
+    try {
+      const bossSeed = DEMO_SEED_ACCOUNTS.find((a) => a.username === 'boss')!;
+      const adminSeed = DEMO_SEED_ACCOUNTS.find((a) => a.username === 'admin')!;
+
+      const bossLogin = await app.inject({
+        method: 'POST',
+        url: '/api/auth/login',
+        payload: {
+          username: 'boss',
+          password: bossSeed.password,
+          clientType: 'android',
+        },
+      });
+      const { refreshToken: rt1, user: bossUser } = bossLogin.json<{
+        refreshToken: string;
+        user: { id: string };
+      }>();
+
+      // Rotate rt1 -> rt2
+      const refresh1 = await app.inject({
+        method: 'POST',
+        url: '/api/auth/refresh',
+        payload: { refreshToken: rt1, clientType: 'android' },
+      });
+      expect(refresh1.statusCode).toBe(200);
+      const { refreshToken: rt2 } = refresh1.json<{ refreshToken: string }>();
+      expect(rt2).toBeTruthy();
+      expect(rt2).not.toBe(rt1);
+
+      // Reusing rt1 must return 401 and invalidate active chain
+      const reuseRes = await app.inject({
+        method: 'POST',
+        url: '/api/auth/refresh',
+        payload: { refreshToken: rt1, clientType: 'android' },
+      });
+      expect(reuseRes.statusCode).toBe(401);
+
+      // rt2 is also invalidated after reuse detection
+      const rt2AfterReuse = await app.inject({
+        method: 'POST',
+        url: '/api/auth/refresh',
+        payload: { refreshToken: rt2, clientType: 'android' },
+      });
+      expect(rt2AfterReuse.statusCode).toBe(401);
+
+      // Boss logs in again, then admin revokes boss tokens
+      const bossLogin2 = await app.inject({
+        method: 'POST',
+        url: '/api/auth/login',
+        payload: {
+          username: 'boss',
+          password: bossSeed.password,
+          clientType: 'android',
+        },
+      });
+      const { refreshToken: rt3 } = bossLogin2.json<{ refreshToken: string }>();
+
+      const adminLogin = await app.inject({
+        method: 'POST',
+        url: '/api/auth/login',
+        payload: {
+          username: 'admin',
+          password: adminSeed.password,
+          clientType: 'android',
+        },
+      });
+      const { accessToken: adminToken } = adminLogin.json<{ accessToken: string }>();
+
+      const revokeRes = await app.inject({
+        method: 'POST',
+        url: `/api/users/${bossUser.id}/revoke-tokens`,
+        headers: {
+          authorization: `Bearer ${adminToken}`,
+        },
+      });
+      expect(revokeRes.statusCode).toBe(200);
+
+      const refreshAfterRevoke = await app.inject({
+        method: 'POST',
+        url: '/api/auth/refresh',
+        payload: { refreshToken: rt3, clientType: 'android' },
+      });
+      expect(refreshAfterRevoke.statusCode).toBe(401);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('enforces RBAC 403 for non-admin on /api/users and prevents disabling or demoting last admin', async () => {
+    const dataDir = createTempDir();
+    const app = await buildApp({ dataDir, demoSeed: true });
+
+    try {
+      const hrSeed = DEMO_SEED_ACCOUNTS.find((a) => a.username === 'hr')!;
+      const adminSeed = DEMO_SEED_ACCOUNTS.find((a) => a.username === 'admin')!;
+
+      const hrLogin = await app.inject({
+        method: 'POST',
+        url: '/api/auth/login',
+        payload: {
+          username: 'hr',
+          password: hrSeed.password,
+          clientType: 'android',
+        },
+      });
+      const { accessToken: hrToken } = hrLogin.json<{ accessToken: string }>();
+
+      const hrListUsers = await app.inject({
+        method: 'GET',
+        url: '/api/users',
+        headers: { authorization: `Bearer ${hrToken}` },
+      });
+      expect(hrListUsers.statusCode).toBe(403);
+
+      const hrCreateUser = await app.inject({
+        method: 'POST',
+        url: '/api/users',
+        headers: { authorization: `Bearer ${hrToken}` },
+        payload: {
+          username: 'newuser',
+          password: 'password123',
+          realName: '新员工',
+          roles: ['hr'],
+        },
+      });
+      expect(hrCreateUser.statusCode).toBe(403);
+
+      // Admin tries to disable or demote the last active admin
+      const adminLogin = await app.inject({
+        method: 'POST',
+        url: '/api/auth/login',
+        payload: {
+          username: 'admin',
+          password: adminSeed.password,
+          clientType: 'android',
+        },
+      });
+      const { accessToken: adminToken, user: adminUser } = adminLogin.json<{
+        accessToken: string;
+        user: { id: string };
+      }>();
+
+      const disableLastAdmin = await app.inject({
+        method: 'PATCH',
+        url: `/api/users/${adminUser.id}`,
+        headers: { authorization: `Bearer ${adminToken}` },
+        payload: { isActive: false },
+      });
+      expect(disableLastAdmin.statusCode).toBe(400);
+
+      const demoteLastAdmin = await app.inject({
+        method: 'PATCH',
+        url: `/api/users/${adminUser.id}`,
+        headers: { authorization: `Bearer ${adminToken}` },
+        payload: { roles: ['finance'] },
+      });
+      expect(demoteLastAdmin.statusCode).toBe(400);
+
+      // Admin creates a second admin, then demoting first admin succeeds
+      const createSecondAdmin = await app.inject({
+        method: 'POST',
+        url: '/api/users',
+        headers: { authorization: `Bearer ${adminToken}` },
+        payload: {
+          username: 'admin2',
+          password: 'password123',
+          realName: '二号管理员',
+          roles: ['admin', 'finance'],
+        },
+      });
+      expect(createSecondAdmin.statusCode).toBe(201);
+
+      const demoteNow = await app.inject({
+        method: 'PATCH',
+        url: `/api/users/${adminUser.id}`,
+        headers: { authorization: `Bearer ${adminToken}` },
+        payload: { roles: ['finance'] },
+      });
+      expect(demoteNow.statusCode).toBe(200);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('creates a valid readable SQLite backup via vacuumBackup', () => {
+    const dataDir = createTempDir();
+    const appDb = initDb(dataDir);
+
+    try {
+      const backupDir = path.join(dataDir, 'db', 'backups');
+      const backupPath = vacuumBackup(appDb, backupDir);
+      expect(fs.existsSync(backupPath)).toBe(true);
+
+      const backupConn = new Database(backupPath, { readonly: true });
+      try {
+        const tables = backupConn
+          .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+          .all() as Array<{ name: string }>;
+        const tableNames = tables.map((t) => t.name);
+        expect(tableNames).toEqual(
+          expect.arrayContaining([
+            'users',
+            'refresh_tokens',
+            'vouchers',
+            'voucher_items',
+            'attachments',
+            'approval_logs',
+            'notification_logs',
+            'system_settings',
+          ]),
+        );
+      } finally {
+        backupConn.close();
+      }
+    } finally {
+      appDb.close();
+    }
+  });
+
+  it('rotates and clears cookies on web refresh/logout and skips demo users when demoSeed is false', async () => {
+    const dataDir = createTempDir();
+    const appNoSeed = await buildApp({ dataDir, demoSeed: false });
+    try {
+      const hrSeed = DEMO_SEED_ACCOUNTS.find((a) => a.username === 'hr')!;
+      const res = await appNoSeed.inject({
+        method: 'POST',
+        url: '/api/auth/login',
+        payload: { username: 'hr', password: hrSeed.password, clientType: 'web' },
+      });
+      expect(res.statusCode).toBe(401);
+    } finally {
+      await appNoSeed.close();
+    }
+
+    const seededDir = createTempDir();
+    const app = await buildApp({ dataDir: seededDir, demoSeed: true });
+    try {
+      const financeSeed = DEMO_SEED_ACCOUNTS.find((a) => a.username === 'finance')!;
+      const loginRes = await app.inject({
+        method: 'POST',
+        url: '/api/auth/login',
+        payload: { username: 'finance', password: financeSeed.password, clientType: 'web' },
+      });
+      expect(loginRes.statusCode).toBe(200);
+      const loginCookies = parseSetCookies(loginRes.headers['set-cookie']);
+
+      const refreshRes = await app.inject({
+        method: 'POST',
+        url: '/api/auth/refresh',
+        headers: {
+          cookie: `cwt_refresh=${loginCookies['cwt_refresh']!.value}`,
+        },
+      });
+      expect(refreshRes.statusCode).toBe(200);
+      const refreshedCookies = parseSetCookies(refreshRes.headers['set-cookie']);
+      expect(refreshedCookies['cwt_access']?.value).toBeTruthy();
+      expect(refreshedCookies['cwt_refresh']?.value).toBeTruthy();
+      expect(refreshedCookies['cwt_refresh']?.value).not.toBe(loginCookies['cwt_refresh']?.value);
+
+      const logoutRes = await app.inject({
+        method: 'POST',
+        url: '/api/auth/logout',
+        headers: {
+          cookie: `cwt_refresh=${refreshedCookies['cwt_refresh']!.value}`,
+        },
+      });
+      expect(logoutRes.statusCode).toBe(200);
+
+      const refreshAfterLogout = await app.inject({
+        method: 'POST',
+        url: '/api/auth/refresh',
+        headers: {
+          cookie: `cwt_refresh=${refreshedCookies['cwt_refresh']!.value}`,
+        },
+      });
+      expect(refreshAfterLogout.statusCode).toBe(401);
+    } finally {
+      await app.close();
+    }
+  });
+});
