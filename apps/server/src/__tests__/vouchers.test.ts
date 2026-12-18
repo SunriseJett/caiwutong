@@ -818,7 +818,7 @@ describe('Voucher Lifecycle, Optimistic Locking, Anti-Self-Approval & Ledger Exp
     const dataDir = createTempDir();
     const app = await buildApp({ dataDir, demoSeed: true });
     const capturedEvents: Array<{ event: string; voucherId: string; toStatus: string }> = [];
-    app.decorate('notifyQueue', {
+    app.notifyQueue = {
       enqueue: async (evt) => {
         capturedEvents.push({
           event: evt.event,
@@ -827,7 +827,7 @@ describe('Voucher Lifecycle, Optimistic Locking, Anti-Self-Approval & Ledger Exp
         });
         throw new Error('simulated queue failure');
       },
-    });
+    };
 
     try {
       const hr = await loginAs(app, 'hr');

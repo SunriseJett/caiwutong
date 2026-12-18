@@ -1,8 +1,10 @@
 import path from 'node:path';
 import { buildApp } from './app.js';
 import { vacuumBackup } from './db/index.js';
+import { scanOverdueVouchers } from './services/notify/notify.queue.js';
 
 const DAILY_BACKUP_INTERVAL_MS = 24 * 60 * 60 * 1000;
+const OVERDUE_SCAN_INTERVAL_MS = 60 * 60 * 1000;
 
 async function main(): Promise<void> {
   const app = await buildApp({ logger: true });
@@ -19,6 +21,25 @@ async function main(): Promise<void> {
   }, DAILY_BACKUP_INTERVAL_MS);
   backupTimer.unref();
 
+  const overdueTimer = setInterval(() => {
+    try {
+      if (app.notifyQueue) {
+        const count = scanOverdueVouchers(app.appDb, app.notifyQueue);
+        if (count > 0) {
+          app.log.info({ count }, 'Overdue voucher reminder scan enqueued notifications');
+        }
+      }
+    } catch (err) {
+      app.log.error({ err }, 'Overdue voucher reminder scan failed');
+    }
+  }, OVERDUE_SCAN_INTERVAL_MS);
+  overdueTimer.unref();
+
+  app.addHook('onClose', async () => {
+    clearInterval(backupTimer);
+    clearInterval(overdueTimer);
+  });
+
   let shuttingDown = false;
   const shutdown = async (signal: string): Promise<void> => {
     if (shuttingDown) {
@@ -27,6 +48,7 @@ async function main(): Promise<void> {
     shuttingDown = true;
     app.log.info({ signal }, 'Shutting down server');
     clearInterval(backupTimer);
+    clearInterval(overdueTimer);
     try {
       await app.close();
       process.exit(0);

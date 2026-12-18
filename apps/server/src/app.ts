@@ -7,16 +7,19 @@ import { seedDatabase } from './db/seed.js';
 import { authRoutes } from './routes/auth.routes.js';
 import { attachmentsRoutes } from './routes/attachments.routes.js';
 import { printRoutes } from './routes/print.routes.js';
+import { settingsRoutes } from './routes/settings.routes.js';
 import { usersRoutes } from './routes/users.routes.js';
 import { vouchersRoutes } from './routes/vouchers.routes.js';
 import { AuthService } from './services/auth.service.js';
+import { NotifyQueue } from './services/notify/notify.queue.js';
+import type { NotificationProvider } from './services/notify/provider.js';
 import { ChromiumPool } from './services/print.service.js';
 import { VoucherService } from './services/voucher.service.js';
 
 export interface BuildAppOptions {
   dataDir?: string;
   demoSeed?: boolean;
-  notifyProvider?: unknown;
+  notifyProvider?: NotificationProvider;
   jwtSecret?: string;
   logger?: boolean;
 }
@@ -41,6 +44,7 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<FastifyInsta
   });
 
   const voucherService = new VoucherService(appDb, (event) => app.notifyQueue?.enqueue(event));
+  const notifyQueue = new NotifyQueue(appDb, config, opts.notifyProvider);
   const chromiumPool = new ChromiumPool({
     executablePath: config.chromiumExecutablePath,
   });
@@ -51,8 +55,10 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<FastifyInsta
   app.decorate('voucherService', voucherService);
   app.decorate('chromiumPool', chromiumPool);
   app.decorate('notifyProvider', opts.notifyProvider);
+  app.decorate('notifyQueue', notifyQueue);
 
   app.addHook('onClose', async () => {
+    await notifyQueue.drain();
     await chromiumPool.close();
     appDb.close();
   });
@@ -72,6 +78,7 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<FastifyInsta
   await app.register(vouchersRoutes);
   await app.register(attachmentsRoutes);
   await app.register(printRoutes);
+  await app.register(settingsRoutes);
 
   return app;
 }

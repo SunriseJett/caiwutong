@@ -4,7 +4,14 @@ import type { AppConfig } from '../config.js';
 import type { AppDb } from '../db/index.js';
 import { AuthError, type AuthService } from '../services/auth.service.js';
 import type { ChromiumPool } from '../services/print.service.js';
+import type { MockNotificationItem, NotificationProvider } from '../services/notify/provider.js';
 import type { VoucherNotifyEvent, VoucherService } from '../services/voucher.service.js';
+
+export interface NotifyQueueLike {
+  enqueue: (event: VoucherNotifyEvent) => void | Promise<void>;
+  drain?: () => Promise<void>;
+  getMockFeed?: (targetUserId?: string) => MockNotificationItem[];
+}
 
 declare module 'fastify' {
   interface FastifyInstance {
@@ -13,10 +20,8 @@ declare module 'fastify' {
     authService: AuthService;
     voucherService: VoucherService;
     chromiumPool: ChromiumPool;
-    notifyProvider?: unknown;
-    notifyQueue?: {
-      enqueue: (event: VoucherNotifyEvent) => void | Promise<void>;
-    };
+    notifyProvider?: NotificationProvider;
+    notifyQueue?: NotifyQueueLike;
   }
 
   interface FastifyRequest {
