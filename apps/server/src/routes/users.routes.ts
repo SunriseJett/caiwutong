@@ -62,24 +62,40 @@ export async function usersRoutes(app: FastifyInstance): Promise<void> {
     const passwordHash = await hashPassword(input.password);
     const id = crypto.randomUUID();
 
-    const created = app.appDb.db
-      .insert(users)
-      .values({
-        id,
-        username: input.username,
-        passwordHash,
-        realName: input.realName,
-        phone: input.phone ?? null,
-        wecomUserId: input.wecomUserId ?? null,
-        rolesJson: JSON.stringify(uniqueRoles),
-        isActive: input.isActive,
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      })
-      .returning()
-      .get();
+    try {
+      const created = app.appDb.db
+        .insert(users)
+        .values({
+          id,
+          username: input.username,
+          passwordHash,
+          realName: input.realName,
+          phone: input.phone ?? null,
+          wecomUserId: input.wecomUserId ?? null,
+          rolesJson: JSON.stringify(uniqueRoles),
+          isActive: input.isActive,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        })
+        .returning()
+        .get();
 
-    return reply.code(201).send({ user: toUserDTO(created) });
+      return reply.code(201).send({ user: toUserDTO(created) });
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      if (
+        code === 'SQLITE_CONSTRAINT_UNIQUE' ||
+        (code === 'SQLITE_CONSTRAINT' &&
+          err instanceof Error &&
+          err.message.includes('users.username'))
+      ) {
+        return reply.code(409).send({
+          error: 'CONFLICT',
+          message: `用户名 "${input.username}" 已存在`,
+        });
+      }
+      throw err;
+    }
   });
 
   app.patch<{ Params: { id: string } }>(

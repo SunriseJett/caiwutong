@@ -44,6 +44,7 @@ function loadSettingsMap(app: FastifyInstance): Map<string, string> {
 function toSystemSettingsDTO(
   map: Map<string, string>,
   isAdmin: boolean,
+  demoMode: boolean,
 ): SystemSettingsDTO {
   const rawPaperSize = map.get('defaultPaperSize');
   const defaultPaperSize: PaperSize =
@@ -68,7 +69,7 @@ function toSystemSettingsDTO(
     wecomSecretConfigured: Boolean(map.get('wecomSecret')?.trim()),
     publicBaseUrl: map.get('publicBaseUrl') ?? '',
     overdueRemindHours,
-    demoMode: map.get('demoMode') === 'true',
+    demoMode,
   };
 
   if (isAdmin) {
@@ -159,7 +160,7 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
   app.get('/api/settings', { preHandler: [authenticate] }, async (request, reply) => {
     const isAdmin = request.currentUser!.roles.includes('admin');
     const map = loadSettingsMap(app);
-    return reply.code(200).send(toSystemSettingsDTO(map, isAdmin));
+    return reply.code(200).send(toSystemSettingsDTO(map, isAdmin, app.appConfig.demoSeed));
   });
 
   app.put(
@@ -219,7 +220,7 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
       })();
 
       const map = loadSettingsMap(app);
-      return reply.code(200).send(toSystemSettingsDTO(map, true));
+      return reply.code(200).send(toSystemSettingsDTO(map, true, app.appConfig.demoSeed));
     },
   );
 

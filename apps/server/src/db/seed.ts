@@ -59,7 +59,6 @@ function seedDefaultSettings(appDb: AppDb, demoMode: boolean, nowIso: string): v
     ['showReprintWatermarkByDefault', 'true'],
     ['notifyChannel', 'mock'],
     ['overdueRemindHours', '24'],
-    ['demoMode', demoMode ? 'true' : 'false'],
   ];
 
   for (const [key, value] of defaults) {
@@ -69,22 +68,59 @@ function seedDefaultSettings(appDb: AppDb, demoMode: boolean, nowIso: string): v
       .onConflictDoNothing()
       .run();
   }
+
+  const demoModeValue = demoMode ? 'true' : 'false';
+  appDb.db
+    .insert(systemSettings)
+    .values({ key: 'demoMode', value: demoModeValue, updatedAt: nowIso })
+    .onConflictDoUpdate({
+      target: systemSettings.key,
+      set: { value: demoModeValue, updatedAt: nowIso },
+    })
+    .run();
 }
 
 /**
- * Seeds default settings, and when `demoSeed !== false` and `users` is empty,
- * populates the 4 demo accounts and 4 sample vouchers across statuses.
+ * Seeds default settings, and when `users` is empty:
+ * - if `demoSeed` is false, creates a single initial `admin` account (using `INITIAL_ADMIN_PASSWORD`
+ *   or a generated 16-char password logged once to `console.info`) with 0 sample vouchers;
+ * - if `demoSeed` is true, populates the 4 demo accounts and 4 sample vouchers across statuses.
  */
 export async function seedDatabase(appDb: AppDb, opts: { demoSeed: boolean }): Promise<void> {
   const nowIso = new Date().toISOString();
   seedDefaultSettings(appDb, opts.demoSeed, nowIso);
 
-  if (!opts.demoSeed) {
+  const existingUsers = appDb.db.select({ total: count() }).from(users).get();
+  if ((existingUsers?.total ?? 0) > 0) {
     return;
   }
 
-  const existingUsers = appDb.db.select({ total: count() }).from(users).get();
-  if ((existingUsers?.total ?? 0) > 0) {
+  if (!opts.demoSeed) {
+    const configuredPassword = process.env.INITIAL_ADMIN_PASSWORD?.trim();
+    const initialPassword = configuredPassword || crypto.randomBytes(12).toString('base64url');
+    const passwordHash = await hashPassword(initialPassword);
+
+    appDb.db
+      .insert(users)
+      .values({
+        id: 'initial-admin',
+        username: 'admin',
+        passwordHash,
+        realName: '系统管理员',
+        phone: null,
+        wecomUserId: null,
+        rolesJson: JSON.stringify(['admin']),
+        isActive: true,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      })
+      .run();
+
+    if (!configuredPassword) {
+      console.info(
+        `[CaiWuTong] Initialized admin account "admin" with generated password: ${initialPassword}`,
+      );
+    }
     return;
   }
 

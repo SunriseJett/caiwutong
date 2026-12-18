@@ -438,10 +438,10 @@ export class ChromiumPool {
       await page.route('**/*', async (route) => {
         const url = route.request().url();
         if (url === 'about:blank' || url.startsWith('data:')) {
-          await route.continue();
+          await route.continue().catch(() => undefined);
           return;
         }
-        await route.abort();
+        await route.abort().catch(() => undefined);
       });
 
       const dims = PAPER_DIMENSIONS[paperSize];
@@ -557,49 +557,61 @@ export async function mergeVoucherWithAttachmentsPdf(
 
   try {
     for (const att of attachmentFiles) {
-      if (att.mimeType === 'application/pdf') {
-        const attPdf = await PDFDocument.load(att.buffer, { ignoreEncryption: true });
-        const copied = await merged.copyPages(attPdf, attPdf.getPageIndices());
-        for (const p of copied) {
-          merged.addPage(p);
+      try {
+        if (att.mimeType === 'application/pdf') {
+          const attPdf = await PDFDocument.load(att.buffer, { ignoreEncryption: true });
+          const copied = await merged.copyPages(attPdf, attPdf.getPageIndices());
+          for (const p of copied) {
+            merged.addPage(p);
+          }
+          continue;
         }
-        continue;
-      }
 
-      if (att.mimeType === 'image/png' || att.mimeType === 'image/jpeg') {
-        const embedded =
-          att.mimeType === 'image/png'
-            ? await merged.embedPng(att.buffer)
-            : await merged.embedJpg(att.buffer);
-        const page = merged.addPage([pageWidthPt, pageHeightPt]);
-        const scale = Math.min(maxContentW / embedded.width, maxContentH / embedded.height);
-        const drawW = embedded.width * scale;
-        const drawH = embedded.height * scale;
-        page.drawImage(embedded, {
-          x: (pageWidthPt - drawW) / 2,
-          y: (pageHeightPt - drawH) / 2,
-          width: drawW,
-          height: drawH,
-        });
-        continue;
-      }
-
-      if (att.mimeType === 'image/webp') {
-        const activePool = pool ?? (localPool ??= new ChromiumPool());
-        const dataUrl = `data:image/webp;base64,${att.buffer.toString('base64')}`;
-        const pageCss = `@page { size: ${dims.widthMm}mm ${dims.heightMm}mm; margin: 0; }`;
-        const imgHtml =
-          `<!DOCTYPE html><html><head><style>${pageCss}` +
-          `*{box-sizing:border-box;}` +
-          `html,body{margin:0;padding:10mm;width:${dims.widthMm}mm;height:${dims.heightMm}mm;overflow:hidden;display:flex;align-items:center;justify-content:center;background:#fff;}` +
-          `img{max-width:100%;max-height:100%;object-fit:contain;}` +
-          `</style></head><body><img src="${dataUrl}" alt="attachment" /></body></html>`;
-        const singlePagePdf = await activePool.renderHtmlToPdf(imgHtml, paperSize);
-        const webpPdf = await PDFDocument.load(singlePagePdf);
-        const copied = await merged.copyPages(webpPdf, webpPdf.getPageIndices());
-        for (const p of copied) {
-          merged.addPage(p);
+        if (att.mimeType === 'image/png' || att.mimeType === 'image/jpeg') {
+          const embedded =
+            att.mimeType === 'image/png'
+              ? await merged.embedPng(att.buffer)
+              : await merged.embedJpg(att.buffer);
+          const page = merged.addPage([pageWidthPt, pageHeightPt]);
+          const scale = Math.min(maxContentW / embedded.width, maxContentH / embedded.height);
+          const drawW = embedded.width * scale;
+          const drawH = embedded.height * scale;
+          page.drawImage(embedded, {
+            x: (pageWidthPt - drawW) / 2,
+            y: (pageHeightPt - drawH) / 2,
+            width: drawW,
+            height: drawH,
+          });
+          continue;
         }
+
+        if (att.mimeType === 'image/webp') {
+          const activePool = pool ?? (localPool ??= new ChromiumPool());
+          const dataUrl = `data:image/webp;base64,${att.buffer.toString('base64')}`;
+          const pageCss = `@page { size: ${dims.widthMm}mm ${dims.heightMm}mm; margin: 0; }`;
+          const imgHtml =
+            `<!DOCTYPE html><html><head><style>${pageCss}` +
+            `*{box-sizing:border-box;}` +
+            `html,body{margin:0;padding:10mm;width:${dims.widthMm}mm;height:${dims.heightMm}mm;overflow:hidden;display:flex;align-items:center;justify-content:center;background:#fff;}` +
+            `img{max-width:100%;max-height:100%;object-fit:contain;}` +
+            `</style></head><body><img src="${dataUrl}" alt="attachment" /></body></html>`;
+          const singlePagePdf = await activePool.renderHtmlToPdf(imgHtml, paperSize);
+          const webpPdf = await PDFDocument.load(singlePagePdf);
+          const copied = await merged.copyPages(webpPdf, webpPdf.getPageIndices());
+          for (const p of copied) {
+            merged.addPage(p);
+          }
+        }
+      } catch (err) {
+        if (err instanceof PrintServiceError) {
+          throw err;
+        }
+        const label = att.originalName?.trim() || 'attachment';
+        throw new PrintServiceError(
+          422,
+          'UNPROCESSABLE_ATTACHMENT',
+          `附件文件 "${label}" 已损坏或格式不受支持，无法合订导出`,
+        );
       }
     }
 

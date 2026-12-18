@@ -93,6 +93,26 @@ export function decodeSignaturePng(base64DataUrl: string): Buffer {
   return buffer;
 }
 
+function prepareSignatureWrite(
+  dataDir: string,
+  voucherId: string,
+  base64DataUrl: string,
+): { pngBuffer: Buffer; signaturesDir: string; targetPath: string; relPath: string } {
+  if (!SAFE_SEGMENT_PATTERN.test(voucherId)) {
+    throw new StorageValidationError('无效的单据标识，无法保存签名文件');
+  }
+
+  const pngBuffer = decodeSignaturePng(base64DataUrl);
+  const signaturesDir = path.resolve(dataDir, 'uploads', 'signatures');
+  const fileName = `${voucherId}.png`;
+  return {
+    pngBuffer,
+    signaturesDir,
+    targetPath: path.join(signaturesDir, fileName),
+    relPath: `signatures/${fileName}`,
+  };
+}
+
 /**
  * Persists a validated boss signature PNG to `${dataDir}/uploads/signatures/${voucherId}.png`
  * and returns the relative storage path `signatures/${voucherId}.png`.
@@ -102,19 +122,40 @@ export async function saveSignaturePng(
   voucherId: string,
   base64DataUrl: string,
 ): Promise<string> {
-  if (!SAFE_SEGMENT_PATTERN.test(voucherId)) {
-    throw new StorageValidationError('无效的单据标识，无法保存签名文件');
-  }
-
-  const pngBuffer = decodeSignaturePng(base64DataUrl);
-  const signaturesDir = path.resolve(dataDir, 'uploads', 'signatures');
-  fs.mkdirSync(signaturesDir, { recursive: true });
-
-  const fileName = `${voucherId}.png`;
-  const targetPath = path.join(signaturesDir, fileName);
+  const { pngBuffer, signaturesDir, targetPath, relPath } = prepareSignatureWrite(
+    dataDir,
+    voucherId,
+    base64DataUrl,
+  );
+  await fsp.mkdir(signaturesDir, { recursive: true });
   await fsp.writeFile(targetPath, pngBuffer);
+  return relPath;
+}
 
-  return `signatures/${fileName}`;
+/**
+ * Synchronously persists a validated boss signature PNG via temp-file + atomic rename
+ * so callers inside SQLite write transactions roll back cleanly if disk write fails.
+ */
+export function saveSignaturePngSync(
+  dataDir: string,
+  voucherId: string,
+  base64DataUrl: string,
+): string {
+  const { pngBuffer, signaturesDir, targetPath, relPath } = prepareSignatureWrite(
+    dataDir,
+    voucherId,
+    base64DataUrl,
+  );
+  fs.mkdirSync(signaturesDir, { recursive: true });
+  const tmpPath = `${targetPath}.tmp-${crypto.randomBytes(4).toString('hex')}`;
+  try {
+    fs.writeFileSync(tmpPath, pngBuffer);
+    fs.renameSync(tmpPath, targetPath);
+  } catch (err) {
+    fs.rmSync(tmpPath, { force: true });
+    throw err;
+  }
+  return relPath;
 }
 
 /**

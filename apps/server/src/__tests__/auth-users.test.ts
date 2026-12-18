@@ -2,9 +2,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildApp } from '../app.js';
-import { initDb, vacuumBackup } from '../db/index.js';
+import { ensureDailyBackup, initDb, vacuumBackup } from '../db/index.js';
+import { vouchers } from '../db/schema.js';
 import { DEMO_SEED_ACCOUNTS } from '../db/seed.js';
 
 const tempDirs: string[] = [];
@@ -16,6 +17,8 @@ function createTempDir(): string {
 }
 
 afterEach(() => {
+  vi.restoreAllMocks();
+  delete process.env.INITIAL_ADMIN_PASSWORD;
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
     if (dir && fs.existsSync(dir)) {
@@ -438,6 +441,152 @@ describe('Auth, Refresh Token Rotation, RBAC & SQLite Backup', () => {
       expect(refreshAfterLogout.statusCode).toBe(401);
     } finally {
       await app.close();
+    }
+  });
+
+  it('bootstraps only an initial admin user when demoSeed is false (respecting INITIAL_ADMIN_PASSWORD or generating a 16-char password) with 0 vouchers', async () => {
+    const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => undefined);
+
+    // Case A: generated random password
+    const dataDirRandom = createTempDir();
+    delete process.env.INITIAL_ADMIN_PASSWORD;
+    const appRandom = await buildApp({ dataDir: dataDirRandom, demoSeed: false });
+    try {
+      const logCall = infoSpy.mock.calls.find((args) =>
+        String(args[0]).includes('Initialized admin account "admin" with generated password:'),
+      );
+      expect(logCall).toBeDefined();
+      const match = /generated password:\s*(\S+)/.exec(String(logCall![0]));
+      expect(match?.[1]).toBeTruthy();
+      const generatedPassword = match![1]!;
+      expect(generatedPassword).toHaveLength(16);
+
+      const loginRes = await appRandom.inject({
+        method: 'POST',
+        url: '/api/auth/login',
+        payload: { username: 'admin', password: generatedPassword, clientType: 'android' },
+      });
+      expect(loginRes.statusCode).toBe(200);
+      const { accessToken } = loginRes.json<{ accessToken: string }>();
+
+      const usersRes = await appRandom.inject({
+        method: 'GET',
+        url: '/api/users',
+        headers: { authorization: `Bearer ${accessToken}` },
+      });
+      expect(usersRes.statusCode).toBe(200);
+      const listedUsers = usersRes.json<{ users: Array<{ id: string; username: string; roles: string[] }> }>().users;
+      expect(listedUsers).toHaveLength(1);
+      expect(listedUsers[0]).toMatchObject({
+        id: 'initial-admin',
+        username: 'admin',
+        roles: ['admin'],
+      });
+
+      const seededVouchers = appRandom.appDb.db.select().from(vouchers).all();
+      expect(seededVouchers).toHaveLength(0);
+    } finally {
+      await appRandom.close();
+    }
+
+    // Case B: explicit INITIAL_ADMIN_PASSWORD
+    infoSpy.mockClear();
+    const dataDirExplicit = createTempDir();
+    process.env.INITIAL_ADMIN_PASSWORD = 'StrongInitialPassword!99';
+    const appExplicit = await buildApp({ dataDir: dataDirExplicit, demoSeed: false });
+    try {
+      expect(
+        infoSpy.mock.calls.some((args) => String(args[0]).includes('StrongInitialPassword!99')),
+      ).toBe(false);
+
+      const loginRes = await appExplicit.inject({
+        method: 'POST',
+        url: '/api/auth/login',
+        payload: {
+          username: 'admin',
+          password: 'StrongInitialPassword!99',
+          clientType: 'android',
+        },
+      });
+      expect(loginRes.statusCode).toBe(200);
+
+      const seededVouchers = appExplicit.appDb.db.select().from(vouchers).all();
+      expect(seededVouchers).toHaveLength(0);
+    } finally {
+      await appExplicit.close();
+    }
+  });
+
+  it('handles concurrent duplicate POST /api/users cleanly with 409 CONFLICT instead of 500', async () => {
+    const dataDir = createTempDir();
+    const app = await buildApp({ dataDir, demoSeed: true });
+
+    try {
+      const adminSeed = DEMO_SEED_ACCOUNTS.find((a) => a.username === 'admin')!;
+      const adminLogin = await app.inject({
+        method: 'POST',
+        url: '/api/auth/login',
+        payload: { username: 'admin', password: adminSeed.password, clientType: 'android' },
+      });
+      const { accessToken: adminToken } = adminLogin.json<{ accessToken: string }>();
+
+      const payload = {
+        username: 'race_user',
+        password: 'password123',
+        realName: '并发测试用户',
+        roles: ['hr'],
+      };
+
+      const [r1, r2] = await Promise.all([
+        app.inject({
+          method: 'POST',
+          url: '/api/users',
+          headers: { authorization: `Bearer ${adminToken}` },
+          payload,
+        }),
+        app.inject({
+          method: 'POST',
+          url: '/api/users',
+          headers: { authorization: `Bearer ${adminToken}` },
+          payload,
+        }),
+      ]);
+
+      const codes = [r1.statusCode, r2.statusCode].sort((a, b) => a - b);
+      expect(codes).toEqual([201, 409]);
+      const conflictRes = r1.statusCode === 409 ? r1 : r2;
+      expect(conflictRes.json()).toMatchObject({ error: 'CONFLICT' });
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('ensureDailyBackup creates a startup backup if none exists within 24h and skips when recent backup exists', () => {
+    const dataDir = createTempDir();
+    const appDb = initDb(dataDir);
+
+    try {
+      const backupDir = path.join(dataDir, 'db', 'backups');
+      const now = Date.now();
+
+      const firstPath = ensureDailyBackup(appDb, backupDir, now);
+      expect(firstPath).toBeTruthy();
+      expect(fs.existsSync(firstPath!)).toBe(true);
+
+      // Calling again within 24h skips creating a duplicate backup
+      const secondPath = ensureDailyBackup(appDb, backupDir, now + 60 * 60 * 1000);
+      expect(secondPath).toBeNull();
+
+      // Backdate the existing backup by 25 hours -> creates a fresh backup
+      const staleTime = new Date(now - 25 * 60 * 60 * 1000);
+      fs.utimesSync(firstPath!, staleTime, staleTime);
+
+      const thirdPath = ensureDailyBackup(appDb, backupDir, now);
+      expect(thirdPath).toBeTruthy();
+      expect(thirdPath).not.toBe(firstPath);
+      expect(fs.existsSync(thirdPath!)).toBe(true);
+    } finally {
+      appDb.close();
     }
   });
 });

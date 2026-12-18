@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { buildApp } from './app.js';
-import { vacuumBackup } from './db/index.js';
+import { ensureDailyBackup, vacuumBackup } from './db/index.js';
 import { scanOverdueVouchers } from './services/notify/notify.queue.js';
 
 const DAILY_BACKUP_INTERVAL_MS = 24 * 60 * 60 * 1000;
@@ -10,6 +10,15 @@ async function main(): Promise<void> {
   const app = await buildApp({ logger: true });
   const { port, host, dataDir } = app.appConfig;
   const backupDir = path.join(dataDir, 'db', 'backups');
+
+  try {
+    const startupBackupPath = ensureDailyBackup(app.appDb, backupDir);
+    if (startupBackupPath) {
+      app.log.info({ backupPath: startupBackupPath }, 'SQLite startup VACUUM INTO backup completed');
+    }
+  } catch (err) {
+    app.log.error({ err }, 'SQLite startup VACUUM INTO backup failed');
+  }
 
   const backupTimer = setInterval(() => {
     try {

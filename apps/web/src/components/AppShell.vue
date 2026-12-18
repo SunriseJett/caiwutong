@@ -40,6 +40,7 @@ const userRolesText = computed(() =>
 );
 
 const navItems = computed<NavItem[]>(() => {
+  const isHr = auth.hasRole('hr');
   const isFinance = auth.hasRole('finance');
   const isBoss = auth.hasRole('boss');
   const isAdmin = auth.hasRole('admin');
@@ -61,7 +62,7 @@ const navItems = computed<NavItem[]>(() => {
       to: '/vouchers/new',
       label: '新建报销/付款',
       mobileLabel: '新建',
-      visible: true,
+      visible: isHr,
     },
     {
       to: '/ledger',

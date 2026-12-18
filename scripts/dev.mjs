@@ -73,6 +73,7 @@ function shutdown(signal, exitCode = 0) {
     return;
   }
   shuttingDown = true;
+  process.exitCode = exitCode;
   for (const child of children) {
     if (!child.killed && child.exitCode === null) {
       child.kill(signal);

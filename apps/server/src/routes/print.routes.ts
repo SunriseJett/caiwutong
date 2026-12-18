@@ -43,6 +43,19 @@ const exportPdfBodySchema = z
   .optional()
   .default({});
 
+function isPdfLibParseError(err: unknown): boolean {
+  if (!(err instanceof Error)) {
+    return false;
+  }
+  const name = err.name || err.constructor?.name || '';
+  if (/PDF|EncryptedPDF|MissingPDFHeader|InvalidPDF/i.test(name)) {
+    return true;
+  }
+  return /Failed to parse PDF|No PDF header found|Invalid PDF|Encrypted PDF|Not a JPEG|SOI not found|Invalid PNG/i.test(
+    err.message,
+  );
+}
+
 function handlePrintError(reply: FastifyReply, err: unknown): FastifyReply {
   if (err instanceof VoucherError || err instanceof PrintServiceError) {
     return reply.code(err.statusCode).send({
@@ -54,6 +67,18 @@ function handlePrintError(reply: FastifyReply, err: unknown): FastifyReply {
     return reply.code(400).send({
       error: 'VALIDATION_ERROR',
       message: err.message,
+    });
+  }
+  if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+    return reply.code(404).send({
+      error: 'NOT_FOUND',
+      message: '关联附件文件或打印模板不存在',
+    });
+  }
+  if (isPdfLibParseError(err)) {
+    return reply.code(422).send({
+      error: 'UNPROCESSABLE_ATTACHMENT',
+      message: '附件文件已损坏或无法解析，无法合订导出 PDF',
     });
   }
   throw err;
@@ -130,6 +155,10 @@ export async function printRoutes(app: FastifyInstance): Promise<void> {
         return reply
           .code(200)
           .header('Content-Type', 'text/html; charset=utf-8')
+          .header(
+            'Content-Security-Policy',
+            "default-src 'none'; style-src 'unsafe-inline'; img-src data:;",
+          )
           .header('X-Content-Type-Options', 'nosniff')
           .header('Cache-Control', 'private, no-store')
           .send(html);

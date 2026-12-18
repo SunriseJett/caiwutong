@@ -55,7 +55,7 @@ export const routes: RouteRecordRaw[] = [
     path: '/vouchers/new',
     name: 'voucher-new',
     component: VoucherCreateView,
-    meta: { title: '新建单据' },
+    meta: { title: '新建单据', roles: ['hr'] },
   },
   {
     path: '/boss/pending',

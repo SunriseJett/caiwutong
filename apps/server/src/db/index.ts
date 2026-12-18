@@ -141,6 +141,7 @@ const DATA_SUBDIRS = [
 ] as const;
 
 const BACKUP_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+const DAILY_BACKUP_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
 /**
  * Initializes the SQLite WAL database and ensures all required /data subdirectories and tables exist.
@@ -214,4 +215,30 @@ export function vacuumBackup(appDb: AppDb, backupDir: string): string {
   }
 
   return backupPath;
+}
+
+/**
+ * Checks `backupDir` for any `.db` backup modified within the last 24 hours; if none exists,
+ * triggers `vacuumBackup` immediately and returns its path, otherwise returns `null`.
+ */
+export function ensureDailyBackup(
+  appDb: AppDb,
+  backupDir: string,
+  nowMs = Date.now(),
+): string | null {
+  const resolvedBackupDir = path.resolve(backupDir);
+  if (fs.existsSync(resolvedBackupDir)) {
+    const cutoff = nowMs - DAILY_BACKUP_INTERVAL_MS;
+    for (const entry of fs.readdirSync(resolvedBackupDir, { withFileTypes: true })) {
+      if (!entry.isFile() || !entry.name.endsWith('.db')) {
+        continue;
+      }
+      const stat = fs.statSync(path.join(resolvedBackupDir, entry.name));
+      if (stat.mtimeMs >= cutoff) {
+        return null;
+      }
+    }
+  }
+
+  return vacuumBackup(appDb, resolvedBackupDir);
 }

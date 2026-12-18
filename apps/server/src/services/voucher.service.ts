@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   canTransition,
   canUserActOnVoucher,
@@ -31,7 +33,7 @@ import {
 } from '../db/schema.js';
 import {
   decodeSignaturePng,
-  saveSignaturePng,
+  saveSignaturePngSync,
   StorageValidationError,
 } from './storage.service.js';
 
@@ -928,66 +930,78 @@ export class VoucherService {
     const logAction: ApprovalAction = isReject ? 'boss_reject' : 'boss_sign';
     const plannedSignaturePath = isReject ? null : `signatures/${id}.png`;
 
-    const transitionInfo = this.appDb.sqlite.transaction(() => {
-      const existing = this.loadVoucherOrThrow(id);
+    const sigTargetPath = path.resolve(this.appDb.dataDir, 'uploads', 'signatures', `${id}.png`);
+    let wroteSigFile = false;
+    let transitionInfo: { voucherNo: string; fromStatus: VoucherStatus };
 
-      const permission = canUserActOnVoucher({
-        operatorId: currentUser.id,
-        operatorRoles: currentUser.roles,
-        applicantId: existing.applicantId,
-        allowSelfApproval,
-        requiredRole: 'boss',
-      });
+    try {
+      transitionInfo = this.appDb.sqlite.transaction(() => {
+        const existing = this.loadVoucherOrThrow(id);
 
-      if (!permission.ok) {
-        throw new VoucherError(403, 'FORBIDDEN', permission.reason ?? '无权签批该单据');
+        const permission = canUserActOnVoucher({
+          operatorId: currentUser.id,
+          operatorRoles: currentUser.roles,
+          applicantId: existing.applicantId,
+          allowSelfApproval,
+          requiredRole: 'boss',
+        });
+
+        if (!permission.ok) {
+          throw new VoucherError(403, 'FORBIDDEN', permission.reason ?? '无权签批该单据');
+        }
+
+        if (!canTransition(existing.status, targetStatus)) {
+          throw new VoucherError(409, 'CONFLICT', '当前单据状态不允许老板签批');
+        }
+
+        if (existing.version !== input.version) {
+          throw new VoucherError(409, 'CONFLICT', '单据已被他人处理，请刷新后重试');
+        }
+
+        const nowIso = new Date().toISOString();
+        const result = this.appDb.db
+          .update(vouchers)
+          .set({
+            status: targetStatus,
+            bossSignerId: currentUser.id,
+            bossSignedAt: nowIso,
+            bossSignaturePath: isReject ? existing.bossSignaturePath : plannedSignaturePath,
+            bossRemark: input.comment ?? null,
+            version: sql`${vouchers.version} + 1`,
+            updatedAt: nowIso,
+          })
+          .where(and(eq(vouchers.id, id), eq(vouchers.version, input.version), eq(vouchers.status, existing.status)))
+          .run();
+
+        if (result.changes !== 1) {
+          throw new VoucherError(409, 'CONFLICT', '单据并发签批冲突，请刷新后重试');
+        }
+
+        this.insertApprovalLog({
+          voucherId: id,
+          operatorId: currentUser.id,
+          action: logAction,
+          fromStatus: existing.status,
+          toStatus: targetStatus,
+          comment: input.comment ?? null,
+          createdAt: nowIso,
+        });
+
+        if (!isReject) {
+          saveSignaturePngSync(this.appDb.dataDir, id, input.signatureDataUrl!);
+          wroteSigFile = true;
+        }
+
+        return {
+          voucherNo: existing.voucherNo,
+          fromStatus: existing.status,
+        };
+      }).immediate();
+    } catch (err) {
+      if (wroteSigFile) {
+        fs.rmSync(sigTargetPath, { force: true });
       }
-
-      if (!canTransition(existing.status, targetStatus)) {
-        throw new VoucherError(409, 'CONFLICT', '当前单据状态不允许老板签批');
-      }
-
-      if (existing.version !== input.version) {
-        throw new VoucherError(409, 'CONFLICT', '单据已被他人处理，请刷新后重试');
-      }
-
-      const nowIso = new Date().toISOString();
-      const result = this.appDb.db
-        .update(vouchers)
-        .set({
-          status: targetStatus,
-          bossSignerId: currentUser.id,
-          bossSignedAt: nowIso,
-          bossSignaturePath: isReject ? existing.bossSignaturePath : plannedSignaturePath,
-          bossRemark: input.comment ?? null,
-          version: sql`${vouchers.version} + 1`,
-          updatedAt: nowIso,
-        })
-        .where(and(eq(vouchers.id, id), eq(vouchers.version, input.version), eq(vouchers.status, existing.status)))
-        .run();
-
-      if (result.changes !== 1) {
-        throw new VoucherError(409, 'CONFLICT', '单据并发签批冲突，请刷新后重试');
-      }
-
-      this.insertApprovalLog({
-        voucherId: id,
-        operatorId: currentUser.id,
-        action: logAction,
-        fromStatus: existing.status,
-        toStatus: targetStatus,
-        comment: input.comment ?? null,
-        createdAt: nowIso,
-      });
-
-      return {
-        voucherNo: existing.voucherNo,
-        fromStatus: existing.status,
-      };
-    }).immediate();
-
-    if (!isReject) {
-      await saveSignaturePng(this.appDb.dataDir, id, input.signatureDataUrl!);
+      throw err;
     }
 
     this.emitNotify({

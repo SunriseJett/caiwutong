@@ -2,8 +2,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { AttachmentDTO, VoucherDTO } from '@caiwutong/shared';
+import { eq } from 'drizzle-orm';
 import { afterEach, describe, expect, it } from 'vitest';
 import { buildApp } from '../app.js';
+import { attachments } from '../db/schema.js';
 import { DEMO_SEED_ACCOUNTS } from '../db/seed.js';
 import {
   detectMagicMime,
@@ -672,6 +674,88 @@ describe('Private Attachments & Signature Storage Security', () => {
         payload: bigMp.payload,
       });
       expect([400, 413]).toContain(bigRes.statusCode);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('rejects unauthorized or voided attachment uploads before buffering multipart body and handles DELETE StorageValidationError gracefully', async () => {
+    const dataDir = createTempDir();
+    const app = await buildApp({ dataDir, demoSeed: true });
+
+    try {
+      const hr = await loginAs(app, 'hr');
+      const boss = await loginAs(app, 'boss');
+      const voucher = await createExpenseDraft(app, hr.accessToken, '早拦截与删除容错测试');
+
+      // Upload valid attachment first
+      const validMp = buildMultipartPayload([
+        { name: 'kind', value: 'invoice' },
+        {
+          name: 'file',
+          filename: 'receipt.png',
+          contentType: 'image/png',
+          content: VALID_PNG_BYTES,
+        },
+      ]);
+      const upRes = await app.inject({
+        method: 'POST',
+        url: `/api/vouchers/${voucher.id}/attachments`,
+        headers: {
+          authorization: `Bearer ${hr.accessToken}`,
+          'content-type': validMp.contentType,
+        },
+        payload: validMp.payload,
+      });
+      expect(upRes.statusCode).toBe(201);
+      const attId = upRes.json<{ attachment: AttachmentDTO }>().attachment.id;
+
+      // Corrupt attachment storagePath in DB to trigger StorageValidationError on DELETE
+      app.appDb.db
+        .update(attachments)
+        .set({ storagePath: '../outside.png' })
+        .where(eq(attachments.id, attId))
+        .run();
+
+      const delRes = await app.inject({
+        method: 'DELETE',
+        url: `/api/attachments/${attId}`,
+        headers: { authorization: `Bearer ${hr.accessToken}` },
+      });
+      expect(delRes.statusCode).toBe(200);
+      expect(delRes.json()).toEqual({ deleted: true, id: attId });
+
+      // Unauthorized caller (boss) with malformed multipart body is rejected 403 BEFORE parsing multipart
+      const forbiddenEarly = await app.inject({
+        method: 'POST',
+        url: `/api/vouchers/${voucher.id}/attachments`,
+        headers: {
+          authorization: `Bearer ${boss.accessToken}`,
+          'content-type': 'multipart/form-data; boundary=----broken',
+        },
+        payload: Buffer.from('not-valid-multipart-stream'),
+      });
+      expect(forbiddenEarly.statusCode).toBe(403);
+
+      // Voided voucher with malformed multipart body is rejected 409 BEFORE parsing multipart
+      const voidRes = await app.inject({
+        method: 'POST',
+        url: `/api/vouchers/${voucher.id}/void`,
+        headers: { authorization: `Bearer ${hr.accessToken}` },
+        payload: { version: voucher.version },
+      });
+      expect(voidRes.statusCode).toBe(200);
+
+      const voidedEarly = await app.inject({
+        method: 'POST',
+        url: `/api/vouchers/${voucher.id}/attachments`,
+        headers: {
+          authorization: `Bearer ${hr.accessToken}`,
+          'content-type': 'multipart/form-data; boundary=----broken',
+        },
+        payload: Buffer.from('not-valid-multipart-stream'),
+      });
+      expect(voidedEarly.statusCode).toBe(409);
     } finally {
       await app.close();
     }

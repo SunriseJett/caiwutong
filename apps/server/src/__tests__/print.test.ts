@@ -2,11 +2,13 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import type { VoucherDTO } from '@caiwutong/shared';
+import type { AttachmentDTO, VoucherDTO } from '@caiwutong/shared';
+import { eq } from 'drizzle-orm';
 import { PDFDocument } from 'pdf-lib';
 import { afterEach, describe, expect, it } from 'vitest';
 import { buildApp } from '../app.js';
 import { detectChromiumExecutablePath } from '../config.js';
+import { attachments } from '../db/schema.js';
 import { DEMO_SEED_ACCOUNTS } from '../db/seed.js';
 import {
   ChromiumPool,
@@ -456,6 +458,9 @@ describe('1:1 mm Print Engine, Security, ChromiumPool & pdf-lib Attachment Merge
       });
       expect(previewRes.statusCode).toBe(200);
       expect(previewRes.headers['content-type']).toContain('text/html');
+      expect(previewRes.headers['content-security-policy']).toBe(
+        "default-src 'none'; style-src 'unsafe-inline'; img-src data:;",
+      );
       expect(previewRes.body).toContain('size: 210mm 148mm');
       expect(previewRes.body).toContain(VALID_PNG_DATA_URL);
       expect(previewRes.body).not.toContain('复打件');
@@ -601,4 +606,81 @@ describe('1:1 mm Print Engine, Security, ChromiumPool & pdf-lib Attachment Merge
       await pool.close();
     }
   }, 45000);
+
+  it('maps missing attachment files (404) and corrupt PDF attachments (422) cleanly on /export-pdf', async () => {
+    const dataDir = createTempDir();
+    const app = await buildApp({ dataDir, demoSeed: true });
+
+    try {
+      const hr = await loginAs(app, 'hr');
+      const createRes = await app.inject({
+        method: 'POST',
+        url: '/api/vouchers',
+        headers: { authorization: `Bearer ${hr.accessToken}` },
+        payload: {
+          type: 'expense',
+          department: '行政部',
+          title: '损坏与缺失附件打印测试',
+          occurredDate: '2026-12-20',
+          items: [
+            {
+              category: '办公费',
+              description: '测试',
+              itemDate: '2026-12-20',
+              amountCents: 1000,
+            },
+          ],
+        },
+      });
+      expect(createRes.statusCode).toBe(201);
+      const voucherId = createRes.json<{ voucher: VoucherDTO }>().voucher.id;
+
+      // Upload a file with valid %PDF- header but corrupt PDF body
+      const corruptPdfBuf = Buffer.from('%PDF-1.4\ncorrupt-not-a-valid-xref-or-trailer');
+      const boundary = '----CorruptBoundary123';
+      const mpBody = Buffer.concat([
+        Buffer.from(
+          `--${boundary}\r\nContent-Disposition: form-data; name="kind"\r\n\r\ninvoice\r\n` +
+            `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="corrupt.pdf"\r\nContent-Type: application/pdf\r\n\r\n`,
+        ),
+        corruptPdfBuf,
+        Buffer.from(`\r\n--${boundary}--\r\n`),
+      ]);
+      const upRes = await app.inject({
+        method: 'POST',
+        url: `/api/vouchers/${voucherId}/attachments`,
+        headers: {
+          authorization: `Bearer ${hr.accessToken}`,
+          'content-type': `multipart/form-data; boundary=${boundary}`,
+        },
+        payload: mpBody,
+      });
+      expect(upRes.statusCode).toBe(201);
+      const attId = upRes.json<{ attachment: AttachmentDTO }>().attachment.id;
+
+      const corruptExport = await app.inject({
+        method: 'POST',
+        url: `/api/vouchers/${voucherId}/export-pdf`,
+        headers: { authorization: `Bearer ${hr.accessToken}` },
+        payload: { paperSize: 'A4_PORTRAIT', includeAttachments: true, previewOnly: true },
+      });
+      expect(corruptExport.statusCode).toBe(422);
+      expect(corruptExport.json()).toMatchObject({ error: 'UNPROCESSABLE_ATTACHMENT' });
+
+      // Remove attachment file from disk -> ENOENT mapped to 404
+      const attRow = app.appDb.db.select().from(attachments).where(eq(attachments.id, attId)).get()!;
+      fs.rmSync(path.join(dataDir, 'uploads', attRow.storagePath), { force: true });
+
+      const missingExport = await app.inject({
+        method: 'POST',
+        url: `/api/vouchers/${voucherId}/export-pdf`,
+        headers: { authorization: `Bearer ${hr.accessToken}` },
+        payload: { paperSize: 'A4_PORTRAIT', includeAttachments: true, previewOnly: true },
+      });
+      expect(missingExport.statusCode).toBe(404);
+      expect(missingExport.json()).toMatchObject({ error: 'NOT_FOUND' });
+    } finally {
+      await app.close();
+    }
+  }, 30000);
 });

@@ -85,7 +85,10 @@ export async function vouchersRoutes(app: FastifyInstance): Promise<void> {
     }
   });
 
-  app.post('/api/vouchers', { preHandler: [authenticate] }, async (request, reply) => {
+  app.post(
+    '/api/vouchers',
+    { preHandler: [authenticate, requireRole('hr')] },
+    async (request, reply) => {
     const parsed = createVoucherSchema.safeParse(request.body);
     if (!parsed.success) {
       return reply.code(400).send({
@@ -117,7 +120,7 @@ export async function vouchersRoutes(app: FastifyInstance): Promise<void> {
 
   app.patch<{ Params: { id: string } }>(
     '/api/vouchers/:id',
-    { preHandler: [authenticate] },
+    { preHandler: [authenticate, requireRole('hr')] },
     async (request, reply) => {
       const parsed = updateVoucherSchema.safeParse(request.body);
       if (!parsed.success) {
@@ -142,7 +145,7 @@ export async function vouchersRoutes(app: FastifyInstance): Promise<void> {
 
   app.post<{ Params: { id: string } }>(
     '/api/vouchers/:id/submit',
-    { preHandler: [authenticate] },
+    { preHandler: [authenticate, requireRole('hr')] },
     async (request, reply) => {
       const parsed = optionalVersionCommentSchema.safeParse(request.body ?? {});
       if (!parsed.success) {
@@ -242,7 +245,7 @@ export async function vouchersRoutes(app: FastifyInstance): Promise<void> {
 
   app.post<{ Params: { id: string } }>(
     '/api/vouchers/:id/void',
-    { preHandler: [authenticate] },
+    { preHandler: [authenticate, requireRole('hr')] },
     async (request, reply) => {
       const parsed = optionalVersionCommentSchema.safeParse(request.body ?? {});
       if (!parsed.success) {

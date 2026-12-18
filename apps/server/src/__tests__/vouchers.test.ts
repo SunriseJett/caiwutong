@@ -765,15 +765,15 @@ describe('Voucher Lifecycle, Optimistic Locking, Anti-Self-Approval & Ledger Exp
       });
       expect(paidLoan.statusCode).toBe(200);
 
-      // Finance creates their own draft payment voucher (should NOT appear in ?status=paid&mine=true for hr or finance)
-      await app.inject({
+      // Non-hr (e.g. finance) gets 403 on POST/PATCH/submit/void voucher endpoints
+      const finCreateBlocked = await app.inject({
         method: 'POST',
         url: '/api/vouchers',
         headers: { authorization: `Bearer ${finance.accessToken}` },
         payload: {
           type: 'payment',
           department: '财务部',
-          title: '财务对公付款草稿',
+          title: '财务直接建单应被拦截',
           occurredDate: '2026-12-22',
           items: [
             {
@@ -786,6 +786,29 @@ describe('Voucher Lifecycle, Optimistic Locking, Anti-Self-Approval & Ledger Exp
           formData: { paymentType: 'vendor_payment', payeeName: '航天信息' },
         },
       });
+      expect(finCreateBlocked.statusCode).toBe(403);
+
+      const finPatchBlocked = await app.inject({
+        method: 'PATCH',
+        url: `/api/vouchers/${hrLoan.id}`,
+        headers: { authorization: `Bearer ${finance.accessToken}` },
+        payload: { title: '越权修改' },
+      });
+      expect(finPatchBlocked.statusCode).toBe(403);
+
+      const finSubmitBlocked = await app.inject({
+        method: 'POST',
+        url: `/api/vouchers/${hrLoan.id}/submit`,
+        headers: { authorization: `Bearer ${finance.accessToken}` },
+      });
+      expect(finSubmitBlocked.statusCode).toBe(403);
+
+      const finVoidBlocked = await app.inject({
+        method: 'POST',
+        url: `/api/vouchers/${hrLoan.id}/void`,
+        headers: { authorization: `Bearer ${finance.accessToken}` },
+      });
+      expect(finVoidBlocked.statusCode).toBe(403);
 
       const hrLoansQuery = await app.inject({
         method: 'GET',
@@ -830,18 +853,33 @@ describe('Voucher Lifecycle, Optimistic Locking, Anti-Self-Approval & Ledger Exp
     };
 
     try {
+      const admin = await loginAs(app, 'admin');
       const hr = await loginAs(app, 'hr');
       const finance = await loginAs(app, 'finance');
 
-      // Finance creates a voucher; HR-only cannot view it via GET /api/vouchers/:id
-      const finDraftRes = await app.inject({
+      // Second HR user creates a voucher; HR-only cannot view it via GET /api/vouchers/:id
+      const createHr2Res = await app.inject({
+        method: 'POST',
+        url: '/api/users',
+        headers: { authorization: `Bearer ${admin.accessToken}` },
+        payload: {
+          username: 'hr2_scope',
+          password: 'password123',
+          realName: '二号人事',
+          roles: ['hr'],
+        },
+      });
+      expect(createHr2Res.statusCode).toBe(201);
+      const hr2 = await loginAs(app, 'hr2_scope', 'password123');
+
+      const hr2DraftRes = await app.inject({
         method: 'POST',
         url: '/api/vouchers',
-        headers: { authorization: `Bearer ${finance.accessToken}` },
+        headers: { authorization: `Bearer ${hr2.accessToken}` },
         payload: {
           type: 'expense',
-          department: '财务部',
-          title: '财务专属机票报销',
+          department: '研发部',
+          title: '研发专属机票报销',
           occurredDate: '2026-12-25',
           items: [
             {
@@ -853,12 +891,12 @@ describe('Voucher Lifecycle, Optimistic Locking, Anti-Self-Approval & Ledger Exp
           ],
         },
       });
-      expect(finDraftRes.statusCode).toBe(201);
-      const finDraft = finDraftRes.json<{ voucher: VoucherDTO }>().voucher;
+      expect(hr2DraftRes.statusCode).toBe(201);
+      const hr2Draft = hr2DraftRes.json<{ voucher: VoucherDTO }>().voucher;
 
       const hrGetOtherRes = await app.inject({
         method: 'GET',
-        url: `/api/vouchers/${finDraft.id}`,
+        url: `/api/vouchers/${hr2Draft.id}`,
         headers: { authorization: `Bearer ${hr.accessToken}` },
       });
       expect(hrGetOtherRes.statusCode).toBe(403);
@@ -899,13 +937,13 @@ describe('Voucher Lifecycle, Optimistic Locking, Anti-Self-Approval & Ledger Exp
       // Search with q and date range as finance
       const searchRes = await app.inject({
         method: 'GET',
-        url: '/api/vouchers?q=财务专属机票&fromDate=2026-12-25&toDate=2026-12-25',
+        url: '/api/vouchers?q=研发专属机票&fromDate=2026-12-25&toDate=2026-12-25',
         headers: { authorization: `Bearer ${finance.accessToken}` },
       });
       expect(searchRes.statusCode).toBe(200);
       const searchBody = searchRes.json<{ items: VoucherDTO[] }>();
       expect(searchBody.items).toHaveLength(1);
-      expect(searchBody.items[0]!.id).toBe(finDraft.id);
+      expect(searchBody.items[0]!.id).toBe(hr2Draft.id);
 
       // Wait a microtask tick to ensure queueMicrotask hook executed without crashing
       await new Promise((resolve) => setTimeout(resolve, 10));
@@ -914,6 +952,76 @@ describe('Voucher Lifecycle, Optimistic Locking, Anti-Self-Approval & Ledger Exp
         voucherId: hrDraft.id,
         toStatus: 'voided',
       });
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('does not commit approved status or bossSignaturePath when bossSign fails to write signature PNG to disk', async () => {
+    const dataDir = createTempDir();
+    const app = await buildApp({ dataDir, demoSeed: true });
+
+    try {
+      const hr = await loginAs(app, 'hr');
+      const finance = await loginAs(app, 'finance');
+      const boss = await loginAs(app, 'boss');
+
+      const createRes = await app.inject({
+        method: 'POST',
+        url: '/api/vouchers',
+        headers: { authorization: `Bearer ${hr.accessToken}` },
+        payload: {
+          type: 'expense',
+          department: '行政部',
+          title: '签名落盘原子性测试',
+          occurredDate: '2026-12-22',
+          submitImmediately: true,
+          items: [
+            {
+              category: '办公费',
+              description: '测试用品',
+              itemDate: '2026-12-22',
+              amountCents: 10000,
+            },
+          ],
+        },
+      });
+      const v1 = createRes.json<{ voucher: VoucherDTO }>().voucher;
+
+      const finRes = await app.inject({
+        method: 'POST',
+        url: `/api/vouchers/${v1.id}/finance-review`,
+        headers: { authorization: `Bearer ${finance.accessToken}` },
+        payload: { action: 'approve', version: v1.version },
+      });
+      const v2 = finRes.json<{ voucher: VoucherDTO }>().voucher;
+
+      // Replace uploads/signatures directory with a regular file so writing PNG fails synchronously
+      const signaturesPath = path.join(dataDir, 'uploads', 'signatures');
+      fs.rmSync(signaturesPath, { recursive: true, force: true });
+      fs.writeFileSync(signaturesPath, 'not-a-directory');
+
+      const signRes = await app.inject({
+        method: 'POST',
+        url: `/api/vouchers/${v1.id}/boss-sign`,
+        headers: { authorization: `Bearer ${boss.accessToken}` },
+        payload: {
+          action: 'sign',
+          version: v2.version,
+          signatureDataUrl: VALID_PNG_DATA_URL,
+        },
+      });
+      expect(signRes.statusCode).toBe(500);
+
+      // DB must remain pending_boss without bossSignaturePath committed
+      const afterRow = app.appDb.db
+        .select()
+        .from(vouchers)
+        .where(eq(vouchers.id, v1.id))
+        .get();
+      expect(afterRow?.status).toBe('pending_boss');
+      expect(afterRow?.bossSignaturePath).toBeNull();
+      expect(afterRow?.version).toBe(v2.version);
     } finally {
       await app.close();
     }

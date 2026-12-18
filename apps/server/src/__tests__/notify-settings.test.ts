@@ -758,4 +758,27 @@ describe('Pluggable Async Notification Engine, Settings, WW_verify & APK Version
       await app.close();
     }
   });
+
+  it('overrides stale system_settings.demoMode when restarting an existing DB with demoSeed: false', async () => {
+    const dataDir = createTempDir();
+
+    // First boot with demoSeed: true
+    const app1 = await buildApp({ dataDir, demoSeed: true });
+    await app1.close();
+
+    // Second boot on the same DB with demoSeed: false
+    const app2 = await buildApp({ dataDir, demoSeed: false });
+    try {
+      const hr = await loginAs(app2, 'hr');
+      const settingsRes = await app2.inject({
+        method: 'GET',
+        url: '/api/settings',
+        headers: { authorization: `Bearer ${hr.accessToken}` },
+      });
+      expect(settingsRes.statusCode).toBe(200);
+      expect(settingsRes.json<SystemSettingsDTO>().demoMode).toBe(false);
+    } finally {
+      await app2.close();
+    }
+  });
 });

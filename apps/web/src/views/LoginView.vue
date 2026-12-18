@@ -36,23 +36,16 @@ const serverUrlInput = ref('');
 const serverSavedMsg = ref('');
 const healthDemoMode = ref<boolean | null>(null);
 
-const showDemoPanel = computed(() => {
-  if (auth.settings.value) {
-    return auth.settings.value.demoMode !== false;
-  }
-  return healthDemoMode.value !== false;
-});
+const showDemoPanel = computed(() => healthDemoMode.value === true);
 
 async function fetchHealthDemoMode(): Promise<void> {
   try {
     const res = await apiFetch<{ ok?: boolean; demoMode?: boolean }>('/api/health', {
       skipAuthRefresh: true,
     });
-    if (typeof res?.demoMode === 'boolean') {
-      healthDemoMode.value = res.demoMode;
-    }
+    healthDemoMode.value = res?.demoMode === true;
   } catch {
-    // Non-blocking: keep default when health endpoint is unreachable or URL unset
+    healthDemoMode.value = false;
   }
 }
 

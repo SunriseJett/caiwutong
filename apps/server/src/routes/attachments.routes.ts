@@ -94,6 +94,32 @@ export async function attachmentsRoutes(app: FastifyInstance): Promise<void> {
         });
       }
 
+      const currentUser = request.currentUser!;
+      const isFinance = currentUser.roles.includes('finance');
+      const isApplicantHr =
+        currentUser.roles.includes('hr') && voucher.applicantId === currentUser.id;
+
+      if (!isFinance && !isApplicantHr) {
+        return reply.code(403).send({
+          error: 'FORBIDDEN',
+          message: '无权为该单据上传附件',
+        });
+      }
+
+      if (voucher.status === 'voided') {
+        return reply.code(409).send({
+          error: 'CONFLICT',
+          message: '已作废状态的单据禁止上传附件',
+        });
+      }
+
+      if (!isFinance && voucher.status !== 'draft' && voucher.status !== 'rejected') {
+        return reply.code(409).send({
+          error: 'CONFLICT',
+          message: '仅草稿或已驳回状态的单据允许上传发票附件',
+        });
+      }
+
       const fields: Record<string, string> = {};
       let mainFile: UploadedFilePart | undefined;
       let thumbFile: UploadedFilePart | undefined;
@@ -237,9 +263,18 @@ export async function attachmentsRoutes(app: FastifyInstance): Promise<void> {
 
       app.appDb.db.delete(attachments).where(eq(attachments.id, attachment.id)).run();
 
-      await deletePrivateFile(app.appDb.dataDir, attachment.storagePath);
-      if (attachment.thumbPath) {
-        await deletePrivateFile(app.appDb.dataDir, attachment.thumbPath);
+      const pathsToDelete = [attachment.storagePath, attachment.thumbPath].filter(
+        (relPath): relPath is string => Boolean(relPath),
+      );
+      for (const relPath of pathsToDelete) {
+        try {
+          await deletePrivateFile(app.appDb.dataDir, relPath);
+        } catch (err) {
+          request.log.warn(
+            { err, attachmentId: attachment.id, relPath },
+            'Failed to delete private attachment file after DB removal',
+          );
+        }
       }
 
       return reply.code(200).send({

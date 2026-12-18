@@ -65,8 +65,9 @@ npm run dev
 cp .env.example .env
 # 正式上线请编辑 .env：
 # - 将 DEMO_SEED 改为 false
+# - 可选设置 INITIAL_ADMIN_PASSWORD（留空则在首次启动时自动生成 16 位随机密码并输出到服务端日志）
 # - 将 COOKIE_SECURE 留空或设为 true（HTTPS 模式下自动启用 Secure Cookie）
-# - 首次登录管理员后请在「系统设置」修改或新建正式账号
+# - 首次使用 admin 登录后请在「系统设置」修改密码并新建正式员工/财务/老板账号
 ```
 
 ### 方式一：独立公网 VPS + Caddy 自动 HTTPS

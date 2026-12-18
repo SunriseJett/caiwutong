@@ -336,6 +336,9 @@ describe('qrcode-svg and UI shell components', () => {
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => {
         const url = String(input);
+        if (url === '/api/health') {
+          return jsonResponse({ ok: true, demoMode: true }, 200);
+        }
         if (url === '/api/auth/me') {
           return jsonResponse({ error: 'UNAUTHORIZED' }, 401);
         }
@@ -359,6 +362,7 @@ describe('qrcode-svg and UI shell components', () => {
     const wrapper = mount(LoginView, {
       global: { plugins: [router] },
     });
+    await flushPromises();
 
     const userInput = wrapper.find('input[name="username"]');
     const passInput = wrapper.find('input[name="password"]');
@@ -374,13 +378,18 @@ describe('qrcode-svg and UI shell components', () => {
     wrapper.unmount();
   });
 
-  it('hides demo quick-login panel on LoginView when /api/health returns demoMode: false', async () => {
+  it('keeps demo quick-login panel hidden while /api/health is loading, when it fails, or when demoMode is false', async () => {
+    let resolveHealth!: (res: Response) => void;
+    const healthPromise = new Promise<Response>((resolve) => {
+      resolveHealth = resolve;
+    });
+
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => {
         const url = String(input);
         if (url === '/api/health') {
-          return jsonResponse({ ok: true, demoMode: false }, 200);
+          return healthPromise;
         }
         return jsonResponse({ error: 'UNAUTHORIZED' }, 401);
       }),
@@ -390,13 +399,36 @@ describe('qrcode-svg and UI shell components', () => {
     await router.push('/login');
     await router.isReady();
 
-    const wrapper = mount(LoginView, {
+    // Case 1: While /api/health is still pending -> hidden (no flash)
+    const wrapperLoading = mount(LoginView, {
+      global: { plugins: [router] },
+    });
+    expect(wrapperLoading.find('#demo-login-heading').exists()).toBe(false);
+
+    // Resolve with demoMode: false -> stays hidden
+    resolveHealth(jsonResponse({ ok: true, demoMode: false }, 200));
+    await flushPromises();
+    expect(wrapperLoading.find('#demo-login-heading').exists()).toBe(false);
+    wrapperLoading.unmount();
+
+    // Case 2: /api/health rejects -> fails closed (hidden)
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === '/api/health') {
+          throw new Error('network error');
+        }
+        return jsonResponse({ error: 'UNAUTHORIZED' }, 401);
+      }),
+    );
+
+    const wrapperError = mount(LoginView, {
       global: { plugins: [router] },
     });
     await flushPromises();
-
-    expect(wrapper.find('#demo-login-heading').exists()).toBe(false);
-    wrapper.unmount();
+    expect(wrapperError.find('#demo-login-heading').exists()).toBe(false);
+    wrapperError.unmount();
   });
 
   it('renders AppShell navigation and MockPushToast card with deep-link & QR', async () => {
@@ -450,9 +482,16 @@ describe('qrcode-svg and UI shell components', () => {
 
     expect(wrapper.text()).toContain('测试科技');
     expect(wrapper.text()).toContain('老板待签');
+    expect(wrapper.text()).not.toContain('新建报销/付款');
     expect(wrapper.find('a[aria-current="page"]').exists()).toBe(true);
     expect(wrapper.text()).toContain('待老板签批：BX-20261218-001');
     expect(wrapper.find('svg[aria-label="扫码直达单据详情"]').exists()).toBe(true);
+
+    // Non-hr user navigating to /vouchers/new is redirected to default route
+    await router.push('/vouchers/new');
+    await flushPromises();
+    expect(router.currentRoute.value.path).toBe('/boss/pending');
+
     wrapper.unmount();
   });
 
