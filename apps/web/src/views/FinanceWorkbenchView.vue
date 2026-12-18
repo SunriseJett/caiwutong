@@ -1,0 +1,381 @@
+<script setup lang="ts">
+import { computed, onMounted, ref } from 'vue';
+import type { VoucherDTO, VoucherStatus, VoucherType } from '@caiwutong/shared';
+import { ApiError, apiFetch } from '../lib/api';
+import {
+  VOUCHER_STATUS_BADGE_CLASS,
+  VOUCHER_STATUS_LABELS,
+  VOUCHER_TYPE_LABELS,
+  type VoucherListResponse,
+  buildVoucherQueryString,
+  formatYuan,
+} from '../lib/voucher-format';
+import VoucherDrawer from '../components/VoucherDrawer.vue';
+
+type StatusTabKey = VoucherStatus | '';
+
+interface StatusTab {
+  key: StatusTabKey;
+  label: string;
+}
+
+const STATUS_TABS: StatusTab[] = [
+  { key: 'pending_finance', label: '待财务审' },
+  { key: 'pending_boss', label: '待老板签' },
+  { key: 'approved', label: '已批准待付' },
+  { key: 'paid', label: '已打款归档' },
+  { key: 'rejected', label: '已驳回' },
+  { key: 'draft', label: '草稿' },
+  { key: 'voided', label: '已作废' },
+  { key: '', label: '全部单据' },
+];
+
+const activeStatus = ref<StatusTabKey>('pending_finance');
+const filterType = ref<VoucherType | ''>('');
+const filterQuery = ref('');
+const fromDate = ref('');
+const toDate = ref('');
+
+const items = ref<VoucherDTO[]>([]);
+const statusCounts = ref<Record<VoucherStatus, number>>({
+  draft: 0,
+  pending_finance: 0,
+  pending_boss: 0,
+  approved: 0,
+  paid: 0,
+  rejected: 0,
+  voided: 0,
+});
+const loading = ref(false);
+const errorMsg = ref('');
+
+const selectedVoucherId = ref<string | null>(null);
+const drawerOpen = ref(false);
+
+let fetchSeq = 0;
+
+const totalAllCount = computed(() =>
+  Object.values(statusCounts.value).reduce((sum, n) => sum + n, 0),
+);
+
+const selectedVoucher = computed(
+  () => items.value.find((v) => v.id === selectedVoucherId.value) ?? null,
+);
+
+function tabCount(key: StatusTabKey): number {
+  if (key === '') return totalAllCount.value;
+  return statusCounts.value[key] ?? 0;
+}
+
+async function fetchVouchers(): Promise<void> {
+  const seq = ++fetchSeq;
+  loading.value = true;
+  errorMsg.value = '';
+  try {
+    const qs = buildVoucherQueryString({
+      status: activeStatus.value,
+      type: filterType.value,
+      q: filterQuery.value,
+      fromDate: fromDate.value,
+      toDate: toDate.value,
+    });
+    const res = await apiFetch<VoucherListResponse>(`/api/vouchers?${qs}`);
+    if (seq !== fetchSeq) return;
+    items.value = res.items;
+    statusCounts.value = res.statusCounts;
+  } catch (err) {
+    if (seq !== fetchSeq) return;
+    errorMsg.value =
+      err instanceof ApiError
+        ? err.message
+        : err instanceof Error
+          ? err.message
+          : '获取单据列表失败';
+  } finally {
+    if (seq === fetchSeq) {
+      loading.value = false;
+    }
+  }
+}
+
+function selectStatusTab(key: StatusTabKey): void {
+  activeStatus.value = key;
+  void fetchVouchers();
+}
+
+function resetFilters(): void {
+  filterType.value = '';
+  filterQuery.value = '';
+  fromDate.value = '';
+  toDate.value = '';
+  void fetchVouchers();
+}
+
+function openRowDrawer(voucher: VoucherDTO): void {
+  selectedVoucherId.value = voucher.id;
+  drawerOpen.value = true;
+}
+
+function handleTableKeydown(event: KeyboardEvent): void {
+  if (items.value.length === 0) return;
+  if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+
+  event.preventDefault();
+  const currentIndex = items.value.findIndex((v) => v.id === selectedVoucherId.value);
+  let nextIndex = 0;
+  if (event.key === 'ArrowDown') {
+    nextIndex = currentIndex < 0 ? 0 : Math.min(items.value.length - 1, currentIndex + 1);
+  } else {
+    nextIndex = currentIndex <= 0 ? 0 : currentIndex - 1;
+  }
+
+  const nextVoucher = items.value[nextIndex];
+  if (nextVoucher) {
+    openRowDrawer(nextVoucher);
+  }
+}
+
+function handleDrawerUpdated(updatedVoucher: VoucherDTO): void {
+  const idx = items.value.findIndex((v) => v.id === updatedVoucher.id);
+  if (idx >= 0) {
+    items.value[idx] = updatedVoucher;
+  }
+  void fetchVouchers();
+}
+
+onMounted(() => {
+  void fetchVouchers();
+});
+</script>
+
+<template>
+  <div class="space-y-3">
+    <section class="bg-white border border-surface-border rounded p-4 space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h1 class="text-base font-semibold text-slate-900">财务工作台</h1>
+          <p class="text-xs text-slate-500 mt-0.5">
+            点击任意单据或使用键盘 ↑ / ↓ 键切换，在右侧抽屉不跳页完成核票、批复、催办与打款归档。
+          </p>
+        </div>
+
+        <button
+          type="button"
+          class="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-surface-border rounded-sm hover:bg-slate-50"
+          @click="fetchVouchers"
+        >
+          刷新列表
+        </button>
+      </div>
+
+      <div
+        role="tablist"
+        aria-label="单据状态筛选"
+        class="flex items-center gap-1 overflow-x-auto border-b border-surface-border pb-px"
+      >
+        <button
+          v-for="tab in STATUS_TABS"
+          :key="tab.key || 'all'"
+          :data-testid="`status-tab-${tab.key || 'all'}`"
+          type="button"
+          role="tab"
+          :aria-selected="activeStatus === tab.key ? 'true' : 'false'"
+          class="shrink-0 inline-flex items-center gap-1.5 px-3 py-2 text-xs transition-colors"
+          :class="
+            activeStatus === tab.key
+              ? 'text-brand font-semibold'
+              : 'text-slate-600 hover:text-slate-900'
+          "
+          @click="selectStatusTab(tab.key)"
+        >
+          <span>{{ tab.label }}</span>
+          <span
+            class="px-1.5 py-0.2 text-[11px] rounded-sm tabular-nums"
+            :class="
+              activeStatus === tab.key
+                ? 'bg-brand-light text-brand'
+                : 'bg-slate-100 text-slate-600'
+            "
+          >
+            {{ tabCount(tab.key) }}
+          </span>
+        </button>
+      </div>
+
+      <form
+        class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2 items-end"
+        @submit.prevent="fetchVouchers"
+      >
+        <div class="lg:col-span-2">
+          <label for="wb-filter-type" class="block text-[11px] text-slate-600 mb-1">单据类型</label>
+          <select
+            id="wb-filter-type"
+            v-model="filterType"
+            class="w-full px-2.5 py-1.5 text-xs bg-white border border-surface-border rounded-sm"
+          >
+            <option value="">全部类型</option>
+            <option value="expense">日常报销</option>
+            <option value="travel">差旅报销</option>
+            <option value="payment">借款/付款</option>
+          </select>
+        </div>
+
+        <div class="lg:col-span-4">
+          <label for="wb-filter-q" class="block text-[11px] text-slate-600 mb-1">关键字检索</label>
+          <input
+            id="wb-filter-q"
+            v-model="filterQuery"
+            type="search"
+            placeholder="单号 / 事由 / 部门 / 申请人"
+            class="w-full px-2.5 py-1.5 text-xs bg-white border border-surface-border rounded-sm"
+          />
+        </div>
+
+        <div class="lg:col-span-2">
+          <label for="wb-from-date" class="block text-[11px] text-slate-600 mb-1">发生日期起</label>
+          <input
+            id="wb-from-date"
+            v-model="fromDate"
+            type="date"
+            class="w-full px-2.5 py-1.5 text-xs bg-white border border-surface-border rounded-sm tabular-nums"
+          />
+        </div>
+
+        <div class="lg:col-span-2">
+          <label for="wb-to-date" class="block text-[11px] text-slate-600 mb-1">发生日期止</label>
+          <input
+            id="wb-to-date"
+            v-model="toDate"
+            type="date"
+            class="w-full px-2.5 py-1.5 text-xs bg-white border border-surface-border rounded-sm tabular-nums"
+          />
+        </div>
+
+        <div class="lg:col-span-2 flex items-center gap-2">
+          <button
+            type="submit"
+            class="flex-1 px-3 py-1.5 text-xs font-medium text-white bg-brand hover:bg-brand-hover rounded-sm"
+          >
+            筛选
+          </button>
+          <button
+            type="button"
+            class="px-2.5 py-1.5 text-xs text-slate-600 bg-white border border-surface-border rounded-sm hover:bg-slate-50"
+            @click="resetFilters"
+          >
+            重置
+          </button>
+        </div>
+      </form>
+    </section>
+
+    <div
+      v-if="errorMsg"
+      role="alert"
+      class="px-3 py-2 text-xs bg-red-50 text-red-700 border border-red-200 rounded"
+    >
+      {{ errorMsg }}
+    </div>
+
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+      <section
+        :class="drawerOpen ? 'lg:col-span-5' : 'lg:col-span-12'"
+        class="bg-white border border-surface-border rounded overflow-hidden"
+      >
+        <div
+          tabindex="0"
+          role="region"
+          aria-labelledby="workbench-table-caption"
+          class="cwt-table-wrapper max-h-[calc(100vh-15rem)] focus-visible:outline-brand"
+          @keydown="handleTableKeydown"
+        >
+          <table class="cwt-table cwt-table-responsive text-xs">
+            <caption id="workbench-table-caption" class="visually-hidden">
+              财务工作台单据列表
+            </caption>
+            <thead class="bg-slate-50 text-slate-600 border-b border-surface-border">
+              <tr>
+                <th scope="col" class="text-left font-medium px-3 py-2 whitespace-nowrap">单据号</th>
+                <th scope="col" class="text-left font-medium px-3 py-2 whitespace-nowrap">类型</th>
+                <th scope="col" class="text-left font-medium px-3 py-2">事由 / 部门</th>
+                <th scope="col" class="text-left font-medium px-3 py-2 whitespace-nowrap">申请人</th>
+                <th scope="col" class="text-right font-medium px-3 py-2 whitespace-nowrap">金额 (元)</th>
+                <th scope="col" class="text-left font-medium px-3 py-2 whitespace-nowrap">状态</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-100">
+              <tr v-if="loading && items.length === 0">
+                <td colspan="6" class="px-4 py-8 text-center text-slate-500">
+                  正在加载单据列表...
+                </td>
+              </tr>
+              <tr v-else-if="items.length === 0">
+                <td colspan="6" class="px-4 py-8 text-center text-slate-500">
+                  当前筛选条件下暂无单据
+                </td>
+              </tr>
+              <tr
+                v-for="voucher in items"
+                :key="voucher.id"
+                :data-testid="`voucher-row-${voucher.id}`"
+                :data-selected="selectedVoucherId === voucher.id ? 'true' : 'false'"
+                class="cursor-pointer transition-colors"
+                :class="
+                  selectedVoucherId === voucher.id && drawerOpen
+                    ? 'bg-brand-light/70'
+                    : 'hover:bg-slate-50'
+                "
+                @click="openRowDrawer(voucher)"
+              >
+                <td data-label="单据号" class="px-3 py-2 font-mono text-slate-900 whitespace-nowrap tabular-nums">
+                  <div class="flex items-center gap-1.5">
+                    <span>{{ voucher.voucherNo }}</span>
+                    <span
+                      v-if="voucher.printCount > 0"
+                      class="px-1 text-[10px] rounded-sm bg-amber-50 text-amber-700 border border-amber-200"
+                      :title="`已打印 ${voucher.printCount} 次`"
+                    >
+                      印{{ voucher.printCount }}
+                    </span>
+                  </div>
+                </td>
+                <td data-label="类型" class="px-3 py-2 text-slate-700 whitespace-nowrap">
+                  {{ VOUCHER_TYPE_LABELS[voucher.type] }}
+                </td>
+                <td data-label="事由" class="px-3 py-2 text-slate-800 max-w-[220px]">
+                  <p class="font-medium truncate">{{ voucher.title }}</p>
+                  <p class="text-[11px] text-slate-500 truncate">
+                    {{ voucher.department }} · <span class="tabular-nums">{{ voucher.occurredDate }}</span>
+                  </p>
+                </td>
+                <td data-label="申请人" class="px-3 py-2 text-slate-700 whitespace-nowrap">
+                  {{ voucher.applicantName || '—' }}
+                </td>
+                <td data-label="金额" class="px-3 py-2 text-right font-semibold text-slate-900 tabular-nums whitespace-nowrap">
+                  {{ formatYuan(voucher.totalAmountCents) }}
+                </td>
+                <td data-label="状态" class="px-3 py-2 whitespace-nowrap">
+                  <span
+                    class="inline-flex items-center px-1.5 py-0.5 text-[11px] font-medium rounded-sm border"
+                    :class="VOUCHER_STATUS_BADGE_CLASS[voucher.status]"
+                  >
+                    {{ VOUCHER_STATUS_LABELS[voucher.status] }}
+                  </span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <div v-if="drawerOpen" class="lg:col-span-7">
+        <VoucherDrawer
+          v-model:open="drawerOpen"
+          :voucher-id="selectedVoucherId"
+          :initial-voucher="selectedVoucher"
+          @updated="handleDrawerUpdated"
+        />
+      </div>
+    </div>
+  </div>
+</template>

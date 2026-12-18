@@ -1,0 +1,57 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: caiwutong-app
+    restart: unless-stopped
+    ports:
+      - "${APP_PORT:-3000}:3000"
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      HOST: "0.0.0.0"
+      DATA_DIR: /data
+      WEB_DIST_DIR: /app/apps/web/dist
+      CHROMIUM_EXECUTABLE_PATH: /usr/bin/chromium
+      DEMO_SEED: ${DEMO_SEED:-true}
+      INITIAL_ADMIN_PASSWORD: ${INITIAL_ADMIN_PASSWORD:-}
+      COOKIE_SECURE: ${COOKIE_SECURE:-}
+      JWT_SECRET: ${JWT_SECRET:-}
+      WECOM_API_PROXY: ${WECOM_API_PROXY:-}
+      APP_VERSION: ${APP_VERSION:-0.1.0}
+    volumes:
+      - ./data:/data
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: caiwutong-caddy
+    restart: unless-stopped
+    profiles:
+      - vps
+    depends_on:
+      - app
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: caiwutong-cloudflared
+    restart: unless-stopped
+    profiles:
+      - cf
+    depends_on:
+      - app
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CF_TUNNEL_TOKEN:-}
+
+volumes:
+  caddy_data:
+  caddy_config:

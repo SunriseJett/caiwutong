@@ -1,0 +1,1315 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  canTransition,
+  canUserActOnVoucher,
+  centsToChineseUpper,
+  computeTravelNetPayable,
+  type ApprovalAction,
+  type ApprovalLogDTO,
+  type AttachmentDTO,
+  type BossSignInput,
+  type CreateVoucherInput,
+  type MarkPaidInput,
+  type ReviewActionInput,
+  type UpdateVoucherInput,
+  type UserDTO,
+  type VoucherDTO,
+  type VoucherItemDTO,
+  type VoucherStatus,
+  type VoucherType,
+} from '@caiwutong/shared';
+import { and, asc, desc, eq, inArray, like, sql } from 'drizzle-orm';
+import type { AppDb } from '../db/index.js';
+import {
+  approvalLogs,
+  attachments,
+  systemSettings,
+  users,
+  voucherItems,
+  vouchers,
+  type VoucherRow,
+} from '../db/schema.js';
+import {
+  decodeSignaturePng,
+  saveSignaturePngSync,
+  StorageValidationError,
+} from './storage.service.js';
+
+const VOUCHER_PREFIX_MAP: Record<VoucherType, string> = {
+  expense: 'FY',
+  travel: 'CL',
+  payment: 'FK',
+};
+
+const VOUCHER_TYPE_LABELS: Record<VoucherType, string> = {
+  expense: '费用报销',
+  travel: '差旅报销',
+  payment: '付款申请',
+};
+
+const VOUCHER_STATUS_LABELS: Record<VoucherStatus, string> = {
+  draft: '草稿',
+  pending_finance: '待财务审',
+  pending_boss: '待老板签',
+  approved: '已批准',
+  paid: '已打款',
+  rejected: '已驳回',
+  voided: '已作废',
+};
+
+const ALL_STATUSES: readonly VoucherStatus[] = [
+  'draft',
+  'pending_finance',
+  'pending_boss',
+  'approved',
+  'paid',
+  'rejected',
+  'voided',
+];
+
+const REMIND_THROTTLE_MS = 30 * 60 * 1000;
+const REMINDABLE_STATUSES: ReadonlySet<VoucherStatus> = new Set<VoucherStatus>([
+  'pending_finance',
+  'pending_boss',
+  'approved',
+]);
+
+export interface VoucherNotifyEvent {
+  event: ApprovalAction;
+  voucherId: string;
+  voucherNo: string;
+  fromStatus: VoucherStatus;
+  toStatus: VoucherStatus;
+  operatorId: string;
+  comment?: string | null;
+}
+
+export type VoucherNotifyHook = (event: VoucherNotifyEvent) => void | Promise<void>;
+
+export interface ListVouchersParams {
+  status?: VoucherStatus;
+  type?: VoucherType;
+  q?: string;
+  fromDate?: string;
+  toDate?: string;
+  mine?: boolean;
+}
+
+export class VoucherError extends Error {
+  constructor(
+    public readonly statusCode: number,
+    public readonly errorCode: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'VoucherError';
+  }
+}
+
+function resolveDrizzleDb(dbOrAppDb: AppDb | AppDb['db']): AppDb['db'] {
+  return 'db' in dbOrAppDb ? dbOrAppDb.db : dbOrAppDb;
+}
+
+/**
+ * Generates the next sequential voucher number (`FY/CL/FK-YYYYMMDD-001`) for the given type and date.
+ * Must be invoked inside an active SQLite write transaction for atomic increment safety.
+ */
+export function generateVoucherNo(
+  dbOrAppDb: AppDb | AppDb['db'],
+  type: VoucherType,
+  dateStr: string,
+): string {
+  const db = resolveDrizzleDb(dbOrAppDb);
+  const prefix = VOUCHER_PREFIX_MAP[type];
+  const compactDate = dateStr.replace(/-/g, '').trim();
+  if (!/^\d{8}$/.test(compactDate)) {
+    throw new VoucherError(400, 'VALIDATION_ERROR', `无效的日期格式: ${dateStr}`);
+  }
+
+  const basePrefix = `${prefix}-${compactDate}-`;
+  const existingRows = db
+    .select({ voucherNo: vouchers.voucherNo })
+    .from(vouchers)
+    .where(like(vouchers.voucherNo, `${basePrefix}%`))
+    .all();
+
+  let maxSeq = 0;
+  for (const row of existingRows) {
+    const suffix = row.voucherNo.slice(basePrefix.length);
+    const parsed = Number.parseInt(suffix, 10);
+    if (Number.isFinite(parsed) && parsed > maxSeq) {
+      maxSeq = parsed;
+    }
+  }
+
+  return `${basePrefix}${String(maxSeq + 1).padStart(3, '0')}`;
+}
+
+function parseJsonRecord(raw: string | null | undefined): Record<string, unknown> {
+  if (!raw) {
+    return {};
+  }
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function normalizeFormDataForType(
+  type: VoucherType,
+  formData: Record<string, unknown>,
+  totalAmountCents: number,
+): Record<string, unknown> {
+  const next: Record<string, unknown> = { ...formData };
+
+  const paymentType = next['paymentType'];
+  if (
+    type === 'payment' &&
+    (paymentType === 'loan' || paymentType === '员工借款')
+  ) {
+    const repayDate = next['expectedRepayDate'];
+    if (typeof repayDate !== 'string' || repayDate.trim().length === 0) {
+      throw new VoucherError(
+        400,
+        'VALIDATION_ERROR',
+        '借款类型单据必须填写预计归还/冲账日期',
+      );
+    }
+  }
+
+  if (type === 'travel') {
+    const rawPre = next['preBorrowedCents'] ?? 0;
+    if (typeof rawPre !== 'number' || !Number.isInteger(rawPre) || rawPre < 0) {
+      throw new VoucherError(400, 'VALIDATION_ERROR', '预借旅费必须为非负整数分');
+    }
+    next['preBorrowedCents'] = rawPre;
+    next['netPayableCents'] = computeTravelNetPayable(totalAmountCents, rawPre);
+  }
+
+  return next;
+}
+
+function formatPlainYuan(cents: number): string {
+  const sign = cents < 0 ? '-' : '';
+  const abs = Math.abs(cents);
+  const yuan = Math.floor(abs / 100);
+  const fen = abs % 100;
+  return `${sign}${yuan}.${String(fen).padStart(2, '0')}`;
+}
+
+function escapeCsvTextCell(raw: string | null | undefined): string {
+  const str = raw ?? '';
+  const neutralized = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+  if (/[",\n\r]/.test(neutralized)) {
+    return `"${neutralized.replace(/"/g, '""')}"`;
+  }
+  return neutralized;
+}
+
+function canViewAllVouchers(user: UserDTO): boolean {
+  return user.roles.some((r) => r === 'finance' || r === 'boss' || r === 'admin');
+}
+
+function extractActualClaimant(
+  type: VoucherType,
+  formData: Record<string, unknown>,
+  applicantName: string,
+): string {
+  if (type === 'expense' && typeof formData['actualClaimant'] === 'string' && formData['actualClaimant'].trim()) {
+    return formData['actualClaimant'].trim();
+  }
+  if (type === 'travel' && typeof formData['actualTraveler'] === 'string' && formData['actualTraveler'].trim()) {
+    return formData['actualTraveler'].trim();
+  }
+  if (type === 'payment' && typeof formData['payeeName'] === 'string' && formData['payeeName'].trim()) {
+    return formData['payeeName'].trim();
+  }
+  return applicantName;
+}
+
+export class VoucherService {
+  constructor(
+    private readonly appDb: AppDb,
+    private readonly onNotify?: VoucherNotifyHook,
+  ) {}
+
+  private emitNotify(event: VoucherNotifyEvent): void {
+    if (!this.onNotify) {
+      return;
+    }
+    queueMicrotask(() => {
+      try {
+        const maybePromise = this.onNotify?.(event);
+        if (maybePromise && typeof (maybePromise as Promise<void>).catch === 'function') {
+          (maybePromise as Promise<void>).catch(() => {
+            // Notification errors must never disrupt committed voucher workflows
+          });
+        }
+      } catch {
+        // Ignore synchronous notification hook errors
+      }
+    });
+  }
+
+  private getAllowSelfApproval(): boolean {
+    const row = this.appDb.db
+      .select({ value: systemSettings.value })
+      .from(systemSettings)
+      .where(eq(systemSettings.key, 'allowSelfApproval'))
+      .get();
+    return row?.value === 'true';
+  }
+
+  private getUserNameMap(userIds: Iterable<string>): Map<string, string> {
+    const ids = Array.from(new Set(Array.from(userIds).filter((id) => Boolean(id))));
+    const map = new Map<string, string>();
+    if (ids.length === 0) {
+      return map;
+    }
+    const rows = this.appDb.db
+      .select({ id: users.id, realName: users.realName })
+      .from(users)
+      .where(inArray(users.id, ids))
+      .all();
+    for (const row of rows) {
+      map.set(row.id, row.realName);
+    }
+    return map;
+  }
+
+  private toVoucherDTO(
+    row: VoucherRow,
+    userNames: Map<string, string>,
+    extras?: {
+      items?: VoucherItemDTO[];
+      attachments?: AttachmentDTO[];
+      approvalLogs?: ApprovalLogDTO[];
+    },
+  ): VoucherDTO {
+    const dto: VoucherDTO = {
+      id: row.id,
+      voucherNo: row.voucherNo,
+      type: row.type,
+      templateVersion: row.templateVersion,
+      status: row.status,
+      applicantId: row.applicantId,
+      applicantName: userNames.get(row.applicantId) ?? '',
+      department: row.department,
+      title: row.title,
+      occurredDate: row.occurredDate,
+      totalAmountCents: row.totalAmountCents,
+      totalAmountUpper: row.totalAmountUpper,
+      formData: parseJsonRecord(row.formDataJson),
+      financeReviewerId: row.financeReviewerId ?? null,
+      financeReviewerName: row.financeReviewerId ? (userNames.get(row.financeReviewerId) ?? null) : null,
+      financeReviewedAt: row.financeReviewedAt ?? null,
+      financeRemark: row.financeRemark ?? null,
+      bossSignerId: row.bossSignerId ?? null,
+      bossSignerName: row.bossSignerId ? (userNames.get(row.bossSignerId) ?? null) : null,
+      bossSignedAt: row.bossSignedAt ?? null,
+      hasBossSignature: Boolean(row.bossSignaturePath),
+      bossRemark: row.bossRemark ?? null,
+      paidById: row.paidById ?? null,
+      paidByName: row.paidById ? (userNames.get(row.paidById) ?? null) : null,
+      paidAt: row.paidAt ?? null,
+      paymentRefNo: row.paymentRefNo ?? null,
+      printCount: row.printCount,
+      lastPrintedAt: row.lastPrintedAt ?? null,
+      lastRemindedAt: row.lastRemindedAt ?? null,
+      version: row.version,
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+    };
+
+    if (extras?.items !== undefined) {
+      dto.items = extras.items;
+    }
+    if (extras?.attachments !== undefined) {
+      dto.attachments = extras.attachments;
+    }
+    if (extras?.approvalLogs !== undefined) {
+      dto.approvalLogs = extras.approvalLogs;
+    }
+
+    return dto;
+  }
+
+  private loadVoucherOrThrow(id: string): VoucherRow {
+    const row = this.appDb.db
+      .select()
+      .from(vouchers)
+      .where(eq(vouchers.id, id))
+      .get();
+
+    if (!row) {
+      throw new VoucherError(404, 'NOT_FOUND', '报销单不存在');
+    }
+    return row;
+  }
+
+  private insertApprovalLog(params: {
+    voucherId: string;
+    operatorId: string;
+    action: ApprovalAction;
+    fromStatus: VoucherStatus;
+    toStatus: VoucherStatus;
+    comment?: string | null;
+    createdAt: string;
+  }): void {
+    this.appDb.db
+      .insert(approvalLogs)
+      .values({
+        id: crypto.randomUUID(),
+        voucherId: params.voucherId,
+        operatorId: params.operatorId,
+        action: params.action,
+        fromStatus: params.fromStatus,
+        toStatus: params.toStatus,
+        comment: params.comment ?? null,
+        createdAt: params.createdAt,
+      })
+      .run();
+  }
+
+  private mapItemRow(item: typeof voucherItems.$inferSelect): VoucherItemDTO {
+    return {
+      id: item.id,
+      sortOrder: item.sortOrder,
+      category: item.category,
+      description: item.description,
+      itemDate: item.itemDate,
+      quantity: item.quantity ?? null,
+      amountCents: item.amountCents,
+      extra: item.extraJson ? parseJsonRecord(item.extraJson) : null,
+    };
+  }
+
+  private getHydratedById(voucherId: string): VoucherDTO {
+    const row = this.loadVoucherOrThrow(voucherId);
+
+    const itemRows = this.appDb.db
+      .select()
+      .from(voucherItems)
+      .where(eq(voucherItems.voucherId, voucherId))
+      .orderBy(asc(voucherItems.sortOrder))
+      .all();
+
+    const attachmentRows = this.appDb.db
+      .select()
+      .from(attachments)
+      .where(eq(attachments.voucherId, voucherId))
+      .orderBy(asc(attachments.createdAt))
+      .all();
+
+    const logRows = this.appDb.db
+      .select()
+      .from(approvalLogs)
+      .where(eq(approvalLogs.voucherId, voucherId))
+      .orderBy(asc(approvalLogs.createdAt))
+      .all();
+
+    const userIds = [
+      row.applicantId,
+      row.financeReviewerId ?? '',
+      row.bossSignerId ?? '',
+      row.paidById ?? '',
+      ...logRows.map((l) => l.operatorId),
+    ];
+    const userNames = this.getUserNameMap(userIds);
+
+    const items: VoucherItemDTO[] = itemRows.map((item) => this.mapItemRow(item));
+
+    const attachmentDtos: AttachmentDTO[] = attachmentRows.map((att) => ({
+      id: att.id,
+      voucherId: att.voucherId,
+      kind: att.kind,
+      originalName: att.originalName,
+      mimeType: att.mimeType,
+      fileSize: att.fileSize,
+      fileHash: att.fileHash,
+      hasThumb: Boolean(att.thumbPath),
+      uploadedBy: att.uploadedBy,
+      createdAt: att.createdAt,
+    }));
+
+    const logs: ApprovalLogDTO[] = logRows.map((log) => ({
+      id: log.id,
+      voucherId: log.voucherId,
+      operatorId: log.operatorId,
+      operatorName: userNames.get(log.operatorId) ?? '',
+      action: log.action,
+      fromStatus: log.fromStatus,
+      toStatus: log.toStatus,
+      comment: log.comment ?? null,
+      createdAt: log.createdAt,
+    }));
+
+    return this.toVoucherDTO(row, userNames, {
+      items,
+      attachments: attachmentDtos,
+      approvalLogs: logs,
+    });
+  }
+
+  /**
+   * Lists vouchers scoped by caller role and query filters, together with per-status counts.
+   */
+  list(
+    params: ListVouchersParams,
+    currentUser: UserDTO,
+  ): {
+    items: VoucherDTO[];
+    total: number;
+    statusCounts: Record<VoucherStatus, number>;
+  } {
+    const scopeMine = !canViewAllVouchers(currentUser) || params.mine === true;
+    const rows = this.appDb.db
+      .select()
+      .from(vouchers)
+      .where(scopeMine ? eq(vouchers.applicantId, currentUser.id) : undefined)
+      .orderBy(desc(vouchers.createdAt), desc(vouchers.voucherNo))
+      .all();
+
+    const userIds: string[] = [];
+    for (const r of rows) {
+      userIds.push(r.applicantId);
+      if (r.financeReviewerId) userIds.push(r.financeReviewerId);
+      if (r.bossSignerId) userIds.push(r.bossSignerId);
+      if (r.paidById) userIds.push(r.paidById);
+    }
+    const userNames = this.getUserNameMap(userIds);
+
+    const keyword = params.q?.trim().toLowerCase() || '';
+
+    const preStatusFiltered = rows.filter((row) => {
+      if (params.type && row.type !== params.type) {
+        return false;
+      }
+      if (params.fromDate && row.occurredDate < params.fromDate) {
+        return false;
+      }
+      if (params.toDate && row.occurredDate > params.toDate) {
+        return false;
+      }
+      if (keyword) {
+        const applicantName = (userNames.get(row.applicantId) ?? '').toLowerCase();
+        const matches =
+          row.voucherNo.toLowerCase().includes(keyword) ||
+          row.title.toLowerCase().includes(keyword) ||
+          row.department.toLowerCase().includes(keyword) ||
+          applicantName.includes(keyword) ||
+          row.formDataJson.toLowerCase().includes(keyword);
+        if (!matches) {
+          return false;
+        }
+      }
+      return true;
+    });
+
+    const statusCounts: Record<VoucherStatus, number> = {
+      draft: 0,
+      pending_finance: 0,
+      pending_boss: 0,
+      approved: 0,
+      paid: 0,
+      rejected: 0,
+      voided: 0,
+    };
+
+    for (const row of preStatusFiltered) {
+      if (ALL_STATUSES.includes(row.status)) {
+        statusCounts[row.status] += 1;
+      }
+    }
+
+    const finalRows = params.status
+      ? preStatusFiltered.filter((row) => row.status === params.status)
+      : preStatusFiltered;
+
+    const voucherIds = finalRows.map((r) => r.id);
+    const itemsByVoucher = new Map<string, VoucherItemDTO[]>();
+    if (voucherIds.length > 0) {
+      const itemRows = this.appDb.db
+        .select()
+        .from(voucherItems)
+        .where(inArray(voucherItems.voucherId, voucherIds))
+        .orderBy(asc(voucherItems.sortOrder))
+        .all();
+
+      for (const item of itemRows) {
+        const list = itemsByVoucher.get(item.voucherId) ?? [];
+        list.push(this.mapItemRow(item));
+        itemsByVoucher.set(item.voucherId, list);
+      }
+    }
+
+    const items = finalRows.map((row) =>
+      this.toVoucherDTO(row, userNames, {
+        items: itemsByVoucher.get(row.id) ?? [],
+      }),
+    );
+
+    return {
+      items,
+      total: items.length,
+      statusCounts,
+    };
+  }
+
+  /**
+   * Retrieves a single voucher with items, attachments, and chronological approval logs.
+   */
+  getById(id: string, currentUser: UserDTO): VoucherDTO {
+    const dto = this.getHydratedById(id);
+    if (!canViewAllVouchers(currentUser) && dto.applicantId !== currentUser.id) {
+      throw new VoucherError(403, 'FORBIDDEN', '无权查看他人提交的单据');
+    }
+    return dto;
+  }
+
+  /**
+   * Creates a new voucher (as `draft` or immediately submitted as `pending_finance`).
+   */
+  create(input: CreateVoucherInput, currentUser: UserDTO): VoucherDTO {
+    const totalAmountCents = input.items.reduce((sum, item) => sum + item.amountCents, 0);
+    const totalAmountUpper = centsToChineseUpper(totalAmountCents);
+    const normalizedFormData = normalizeFormDataForType(
+      input.type,
+      input.formData ?? {},
+      totalAmountCents,
+    );
+
+    const voucherId = crypto.randomUUID();
+    const nowIso = new Date().toISOString();
+    const initialStatus: VoucherStatus = input.submitImmediately ? 'pending_finance' : 'draft';
+
+    const createdNo = this.appDb.sqlite.transaction(() => {
+      const voucherNo = generateVoucherNo(this.appDb, input.type, input.occurredDate);
+
+      this.appDb.db
+        .insert(vouchers)
+        .values({
+          id: voucherId,
+          voucherNo,
+          type: input.type,
+          templateVersion: 'v1',
+          status: initialStatus,
+          applicantId: currentUser.id,
+          department: input.department,
+          title: input.title,
+          occurredDate: input.occurredDate,
+          totalAmountCents,
+          totalAmountUpper,
+          formDataJson: JSON.stringify(normalizedFormData),
+          financeReviewerId: null,
+          financeReviewedAt: null,
+          financeRemark: null,
+          bossSignerId: null,
+          bossSignedAt: null,
+          bossSignaturePath: null,
+          bossRemark: null,
+          paidById: null,
+          paidAt: null,
+          paymentRefNo: null,
+          printCount: 0,
+          lastPrintedAt: null,
+          lastRemindedAt: null,
+          version: 1,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        })
+        .run();
+
+      input.items.forEach((item, idx) => {
+        this.appDb.db
+          .insert(voucherItems)
+          .values({
+            id: crypto.randomUUID(),
+            voucherId,
+            sortOrder: idx,
+            category: item.category,
+            description: item.description,
+            itemDate: item.itemDate,
+            quantity: item.quantity ?? null,
+            amountCents: item.amountCents,
+            extraJson: item.extra ? JSON.stringify(item.extra) : null,
+          })
+          .run();
+      });
+
+      if (input.submitImmediately) {
+        this.insertApprovalLog({
+          voucherId,
+          operatorId: currentUser.id,
+          action: 'submit',
+          fromStatus: 'draft',
+          toStatus: 'pending_finance',
+          comment: null,
+          createdAt: nowIso,
+        });
+      }
+
+      return voucherNo;
+    }).immediate();
+
+    if (input.submitImmediately) {
+      this.emitNotify({
+        event: 'submit',
+        voucherId,
+        voucherNo: createdNo,
+        fromStatus: 'draft',
+        toStatus: 'pending_finance',
+        operatorId: currentUser.id,
+      });
+    }
+
+    return this.getHydratedById(voucherId);
+  }
+
+  /**
+   * Updates a `draft` or `rejected` voucher owned by the caller, enforcing post-submit freeze and optimistic locking.
+   */
+  update(id: string, input: UpdateVoucherInput, currentUser: UserDTO): VoucherDTO {
+    this.appDb.sqlite.transaction(() => {
+      const existing = this.loadVoucherOrThrow(id);
+
+      if (existing.applicantId !== currentUser.id) {
+        throw new VoucherError(403, 'FORBIDDEN', '只有申请人本人可以修改单据');
+      }
+
+      if (existing.status !== 'draft' && existing.status !== 'rejected') {
+        throw new VoucherError(409, 'CONFLICT', '单据已提交或锁定，当前状态禁止修改');
+      }
+
+      if (input.version !== undefined && input.version !== existing.version) {
+        throw new VoucherError(409, 'CONFLICT', '单据版本已变更，请刷新后重试');
+      }
+
+      const nextType = input.type ?? existing.type;
+      const nextTotalAmountCents = input.items
+        ? input.items.reduce((sum, item) => sum + item.amountCents, 0)
+        : existing.totalAmountCents;
+      const nextTotalAmountUpper = centsToChineseUpper(nextTotalAmountCents);
+
+      const mergedFormData =
+        input.formData !== undefined
+          ? { ...parseJsonRecord(existing.formDataJson), ...input.formData }
+          : parseJsonRecord(existing.formDataJson);
+
+      const normalizedFormData = normalizeFormDataForType(
+        nextType,
+        mergedFormData,
+        nextTotalAmountCents,
+      );
+
+      const nowIso = new Date().toISOString();
+      const result = this.appDb.db
+        .update(vouchers)
+        .set({
+          type: nextType,
+          department: input.department ?? existing.department,
+          title: input.title ?? existing.title,
+          occurredDate: input.occurredDate ?? existing.occurredDate,
+          totalAmountCents: nextTotalAmountCents,
+          totalAmountUpper: nextTotalAmountUpper,
+          formDataJson: JSON.stringify(normalizedFormData),
+          version: sql`${vouchers.version} + 1`,
+          updatedAt: nowIso,
+        })
+        .where(and(eq(vouchers.id, id), eq(vouchers.version, existing.version), eq(vouchers.status, existing.status)))
+        .run();
+
+      if (result.changes !== 1) {
+        throw new VoucherError(409, 'CONFLICT', '单据已被他人修改，请刷新后重试');
+      }
+
+      if (input.items !== undefined) {
+        this.appDb.db.delete(voucherItems).where(eq(voucherItems.voucherId, id)).run();
+        input.items.forEach((item, idx) => {
+          this.appDb.db
+            .insert(voucherItems)
+            .values({
+              id: crypto.randomUUID(),
+              voucherId: id,
+              sortOrder: idx,
+              category: item.category,
+              description: item.description,
+              itemDate: item.itemDate,
+              quantity: item.quantity ?? null,
+              amountCents: item.amountCents,
+              extraJson: item.extra ? JSON.stringify(item.extra) : null,
+            })
+            .run();
+        });
+      }
+    }).immediate();
+
+    return this.getHydratedById(id);
+  }
+
+  /**
+   * Submits a `draft` or `rejected` voucher for finance review.
+   */
+  submit(
+    id: string,
+    input: { version?: number; comment?: string },
+    currentUser: UserDTO,
+  ): VoucherDTO {
+    const transitionInfo = this.appDb.sqlite.transaction(() => {
+      const existing = this.loadVoucherOrThrow(id);
+
+      if (existing.applicantId !== currentUser.id) {
+        throw new VoucherError(403, 'FORBIDDEN', '只有申请人本人可以提交单据');
+      }
+
+      if (!canTransition(existing.status, 'pending_finance')) {
+        throw new VoucherError(409, 'CONFLICT', '当前状态的单据不可提交审核');
+      }
+
+      if (input.version !== undefined && input.version !== existing.version) {
+        throw new VoucherError(409, 'CONFLICT', '单据版本冲突，请刷新后重试');
+      }
+
+      const itemExists = this.appDb.db
+        .select({ id: voucherItems.id })
+        .from(voucherItems)
+        .where(eq(voucherItems.voucherId, id))
+        .get();
+
+      if (!itemExists) {
+        throw new VoucherError(400, 'VALIDATION_ERROR', '至少需要一条费用明细才能提交');
+      }
+
+      const nowIso = new Date().toISOString();
+      const result = this.appDb.db
+        .update(vouchers)
+        .set({
+          status: 'pending_finance',
+          version: sql`${vouchers.version} + 1`,
+          updatedAt: nowIso,
+        })
+        .where(and(eq(vouchers.id, id), eq(vouchers.version, existing.version), eq(vouchers.status, existing.status)))
+        .run();
+
+      if (result.changes !== 1) {
+        throw new VoucherError(409, 'CONFLICT', '单据状态已变化，请刷新后重试');
+      }
+
+      this.insertApprovalLog({
+        voucherId: id,
+        operatorId: currentUser.id,
+        action: 'submit',
+        fromStatus: existing.status,
+        toStatus: 'pending_finance',
+        comment: input.comment ?? null,
+        createdAt: nowIso,
+      });
+
+      return {
+        voucherNo: existing.voucherNo,
+        fromStatus: existing.status,
+      };
+    }).immediate();
+
+    this.emitNotify({
+      event: 'submit',
+      voucherId: id,
+      voucherNo: transitionInfo.voucherNo,
+      fromStatus: transitionInfo.fromStatus,
+      toStatus: 'pending_finance',
+      operatorId: currentUser.id,
+      comment: input.comment ?? null,
+    });
+
+    return this.getHydratedById(id);
+  }
+
+  /**
+   * Executes finance review (`approve` -> `pending_boss` or `reject` -> `rejected`) with optimistic lock and anti-self-approval.
+   */
+  financeReview(id: string, input: ReviewActionInput, currentUser: UserDTO): VoucherDTO {
+    const allowSelfApproval = this.getAllowSelfApproval();
+    const targetStatus: VoucherStatus = input.action === 'approve' ? 'pending_boss' : 'rejected';
+    const logAction: ApprovalAction =
+      input.action === 'approve' ? 'finance_approve' : 'finance_reject';
+
+    const transitionInfo = this.appDb.sqlite.transaction(() => {
+      const existing = this.loadVoucherOrThrow(id);
+
+      const permission = canUserActOnVoucher({
+        operatorId: currentUser.id,
+        operatorRoles: currentUser.roles,
+        applicantId: existing.applicantId,
+        allowSelfApproval,
+        requiredRole: 'finance',
+      });
+
+      if (!permission.ok) {
+        throw new VoucherError(403, 'FORBIDDEN', permission.reason ?? '无权审核该单据');
+      }
+
+      if (!canTransition(existing.status, targetStatus)) {
+        throw new VoucherError(409, 'CONFLICT', '当前单据状态不允许财务审核');
+      }
+
+      if (existing.version !== input.version) {
+        throw new VoucherError(409, 'CONFLICT', '单据已被更新，请刷新后重试');
+      }
+
+      const nowIso = new Date().toISOString();
+      const result = this.appDb.db
+        .update(vouchers)
+        .set({
+          status: targetStatus,
+          financeReviewerId: currentUser.id,
+          financeReviewedAt: nowIso,
+          financeRemark: input.comment ?? null,
+          version: sql`${vouchers.version} + 1`,
+          updatedAt: nowIso,
+        })
+        .where(and(eq(vouchers.id, id), eq(vouchers.version, input.version), eq(vouchers.status, existing.status)))
+        .run();
+
+      if (result.changes !== 1) {
+        throw new VoucherError(409, 'CONFLICT', '单据并发状态冲突，请刷新后重试');
+      }
+
+      this.insertApprovalLog({
+        voucherId: id,
+        operatorId: currentUser.id,
+        action: logAction,
+        fromStatus: existing.status,
+        toStatus: targetStatus,
+        comment: input.comment ?? null,
+        createdAt: nowIso,
+      });
+
+      return {
+        voucherNo: existing.voucherNo,
+        fromStatus: existing.status,
+      };
+    }).immediate();
+
+    this.emitNotify({
+      event: logAction,
+      voucherId: id,
+      voucherNo: transitionInfo.voucherNo,
+      fromStatus: transitionInfo.fromStatus,
+      toStatus: targetStatus,
+      operatorId: currentUser.id,
+      comment: input.comment ?? null,
+    });
+
+    return this.getHydratedById(id);
+  }
+
+  /**
+   * Executes boss sign-off (`sign`/`approve` -> `approved` with PNG signature persistence, or `reject` -> `rejected`).
+   */
+  async bossSign(id: string, input: BossSignInput, currentUser: UserDTO): Promise<VoucherDTO> {
+    const isReject = input.action === 'reject';
+    if (!isReject) {
+      try {
+        decodeSignaturePng(input.signatureDataUrl ?? '');
+      } catch (err) {
+        if (err instanceof StorageValidationError) {
+          throw new VoucherError(400, 'VALIDATION_ERROR', err.message);
+        }
+        throw err;
+      }
+    }
+
+    const allowSelfApproval = this.getAllowSelfApproval();
+    const targetStatus: VoucherStatus = isReject ? 'rejected' : 'approved';
+    const logAction: ApprovalAction = isReject ? 'boss_reject' : 'boss_sign';
+    const plannedSignaturePath = isReject ? null : `signatures/${id}.png`;
+
+    const sigTargetPath = path.resolve(this.appDb.dataDir, 'uploads', 'signatures', `${id}.png`);
+    let wroteSigFile = false;
+    let transitionInfo: { voucherNo: string; fromStatus: VoucherStatus };
+
+    try {
+      transitionInfo = this.appDb.sqlite.transaction(() => {
+        const existing = this.loadVoucherOrThrow(id);
+
+        const permission = canUserActOnVoucher({
+          operatorId: currentUser.id,
+          operatorRoles: currentUser.roles,
+          applicantId: existing.applicantId,
+          allowSelfApproval,
+          requiredRole: 'boss',
+        });
+
+        if (!permission.ok) {
+          throw new VoucherError(403, 'FORBIDDEN', permission.reason ?? '无权签批该单据');
+        }
+
+        if (!canTransition(existing.status, targetStatus)) {
+          throw new VoucherError(409, 'CONFLICT', '当前单据状态不允许老板签批');
+        }
+
+        if (existing.version !== input.version) {
+          throw new VoucherError(409, 'CONFLICT', '单据已被他人处理，请刷新后重试');
+        }
+
+        const nowIso = new Date().toISOString();
+        const result = this.appDb.db
+          .update(vouchers)
+          .set({
+            status: targetStatus,
+            bossSignerId: currentUser.id,
+            bossSignedAt: nowIso,
+            bossSignaturePath: isReject ? existing.bossSignaturePath : plannedSignaturePath,
+            bossRemark: input.comment ?? null,
+            version: sql`${vouchers.version} + 1`,
+            updatedAt: nowIso,
+          })
+          .where(and(eq(vouchers.id, id), eq(vouchers.version, input.version), eq(vouchers.status, existing.status)))
+          .run();
+
+        if (result.changes !== 1) {
+          throw new VoucherError(409, 'CONFLICT', '单据并发签批冲突，请刷新后重试');
+        }
+
+        this.insertApprovalLog({
+          voucherId: id,
+          operatorId: currentUser.id,
+          action: logAction,
+          fromStatus: existing.status,
+          toStatus: targetStatus,
+          comment: input.comment ?? null,
+          createdAt: nowIso,
+        });
+
+        if (!isReject) {
+          saveSignaturePngSync(this.appDb.dataDir, id, input.signatureDataUrl!);
+          wroteSigFile = true;
+        }
+
+        return {
+          voucherNo: existing.voucherNo,
+          fromStatus: existing.status,
+        };
+      }).immediate();
+    } catch (err) {
+      if (wroteSigFile) {
+        fs.rmSync(sigTargetPath, { force: true });
+      }
+      throw err;
+    }
+
+    this.emitNotify({
+      event: logAction,
+      voucherId: id,
+      voucherNo: transitionInfo.voucherNo,
+      fromStatus: transitionInfo.fromStatus,
+      toStatus: targetStatus,
+      operatorId: currentUser.id,
+      comment: input.comment ?? null,
+    });
+
+    return this.getHydratedById(id);
+  }
+
+  /**
+   * Marks an `approved` voucher as `paid` (or settled for negative travel balance) with payment reference logging.
+   */
+  markPaid(id: string, input: MarkPaidInput, currentUser: UserDTO): VoucherDTO {
+    if (!currentUser.roles.includes('finance')) {
+      throw new VoucherError(403, 'FORBIDDEN', '只有财务人员可以确认打款');
+    }
+
+    const transitionInfo = this.appDb.sqlite.transaction(() => {
+      const existing = this.loadVoucherOrThrow(id);
+
+      if (!canTransition(existing.status, 'paid')) {
+        throw new VoucherError(409, 'CONFLICT', '只有已批准状态的单据可以确认打款');
+      }
+
+      if (existing.version !== input.version) {
+        throw new VoucherError(409, 'CONFLICT', '单据版本冲突，请刷新后重试');
+      }
+
+      const nowIso = new Date().toISOString();
+      const refNo = input.paymentRefNo?.trim() || null;
+      const result = this.appDb.db
+        .update(vouchers)
+        .set({
+          status: 'paid',
+          paidById: currentUser.id,
+          paidAt: nowIso,
+          paymentRefNo: refNo,
+          version: sql`${vouchers.version} + 1`,
+          updatedAt: nowIso,
+        })
+        .where(and(eq(vouchers.id, id), eq(vouchers.version, input.version), eq(vouchers.status, existing.status)))
+        .run();
+
+      if (result.changes !== 1) {
+        throw new VoucherError(409, 'CONFLICT', '单据状态已被变更，请刷新后重试');
+      }
+
+      const logComment =
+        input.comment?.trim() || (refNo ? `打款流水号: ${refNo}` : null);
+
+      this.insertApprovalLog({
+        voucherId: id,
+        operatorId: currentUser.id,
+        action: 'mark_paid',
+        fromStatus: existing.status,
+        toStatus: 'paid',
+        comment: logComment,
+        createdAt: nowIso,
+      });
+
+      return {
+        voucherNo: existing.voucherNo,
+        fromStatus: existing.status,
+        logComment,
+      };
+    }).immediate();
+
+    this.emitNotify({
+      event: 'mark_paid',
+      voucherId: id,
+      voucherNo: transitionInfo.voucherNo,
+      fromStatus: transitionInfo.fromStatus,
+      toStatus: 'paid',
+      operatorId: currentUser.id,
+      comment: transitionInfo.logComment,
+    });
+
+    return this.getHydratedById(id);
+  }
+
+  /**
+   * Voids a `draft` or `rejected` voucher (allowed for applicant or admin).
+   */
+  voidVoucher(
+    id: string,
+    input: { version?: number; comment?: string },
+    currentUser: UserDTO,
+  ): VoucherDTO {
+    const transitionInfo = this.appDb.sqlite.transaction(() => {
+      const existing = this.loadVoucherOrThrow(id);
+
+      if (existing.applicantId !== currentUser.id && !currentUser.roles.includes('admin')) {
+        throw new VoucherError(403, 'FORBIDDEN', '只有申请人本人或管理员可以作废单据');
+      }
+
+      if (!canTransition(existing.status, 'voided')) {
+        throw new VoucherError(409, 'CONFLICT', '只有草稿或已驳回状态的单据可以作废');
+      }
+
+      if (input.version !== undefined && input.version !== existing.version) {
+        throw new VoucherError(409, 'CONFLICT', '单据版本冲突，请刷新后重试');
+      }
+
+      const nowIso = new Date().toISOString();
+      const result = this.appDb.db
+        .update(vouchers)
+        .set({
+          status: 'voided',
+          version: sql`${vouchers.version} + 1`,
+          updatedAt: nowIso,
+        })
+        .where(and(eq(vouchers.id, id), eq(vouchers.version, existing.version), eq(vouchers.status, existing.status)))
+        .run();
+
+      if (result.changes !== 1) {
+        throw new VoucherError(409, 'CONFLICT', '单据状态已变化，请刷新后重试');
+      }
+
+      this.insertApprovalLog({
+        voucherId: id,
+        operatorId: currentUser.id,
+        action: 'void',
+        fromStatus: existing.status,
+        toStatus: 'voided',
+        comment: input.comment ?? null,
+        createdAt: nowIso,
+      });
+
+      return {
+        voucherNo: existing.voucherNo,
+        fromStatus: existing.status,
+      };
+    }).immediate();
+
+    this.emitNotify({
+      event: 'void',
+      voucherId: id,
+      voucherNo: transitionInfo.voucherNo,
+      fromStatus: transitionInfo.fromStatus,
+      toStatus: 'voided',
+      operatorId: currentUser.id,
+      comment: input.comment ?? null,
+    });
+
+    return this.getHydratedById(id);
+  }
+
+  /**
+   * Sends a reminder for an active pending/approved voucher with a 30-minute per-voucher throttle.
+   */
+  remind(
+    id: string,
+    input: { comment?: string },
+    currentUser: UserDTO,
+  ): { ok: true; lastRemindedAt: string; voucher: VoucherDTO } {
+    const remindInfo = this.appDb.sqlite.transaction(() => {
+      const existing = this.loadVoucherOrThrow(id);
+
+      const canRemind =
+        existing.applicantId === currentUser.id ||
+        currentUser.roles.includes('finance') ||
+        currentUser.roles.includes('admin');
+      if (!canRemind) {
+        throw new VoucherError(403, 'FORBIDDEN', '无权催办此单据');
+      }
+
+      if (!REMINDABLE_STATUSES.has(existing.status)) {
+        throw new VoucherError(409, 'CONFLICT', '当前状态的单据无需催办');
+      }
+
+      const nowMs = Date.now();
+      if (existing.lastRemindedAt) {
+        const prevMs = Date.parse(existing.lastRemindedAt);
+        if (Number.isFinite(prevMs) && nowMs - prevMs < REMIND_THROTTLE_MS) {
+          throw new VoucherError(
+            429,
+            'TOO_MANY_REQUESTS',
+            '30 分钟内已催办过该单据，请稍后再试',
+          );
+        }
+      }
+
+      const nowIso = new Date(nowMs).toISOString();
+      this.appDb.db
+        .update(vouchers)
+        .set({
+          lastRemindedAt: nowIso,
+          updatedAt: nowIso,
+        })
+        .where(eq(vouchers.id, id))
+        .run();
+
+      const comment = input.comment?.trim() || '发起催办提醒';
+      this.insertApprovalLog({
+        voucherId: id,
+        operatorId: currentUser.id,
+        action: 'remind',
+        fromStatus: existing.status,
+        toStatus: existing.status,
+        comment,
+        createdAt: nowIso,
+      });
+
+      return {
+        voucherNo: existing.voucherNo,
+        status: existing.status,
+        nowIso,
+        comment,
+      };
+    }).immediate();
+
+    this.emitNotify({
+      event: 'remind',
+      voucherId: id,
+      voucherNo: remindInfo.voucherNo,
+      fromStatus: remindInfo.status,
+      toStatus: remindInfo.status,
+      operatorId: currentUser.id,
+      comment: remindInfo.comment,
+    });
+
+    return {
+      ok: true,
+      lastRemindedAt: remindInfo.nowIso,
+      voucher: this.getHydratedById(id),
+    };
+  }
+
+  /**
+   * Exports filtered vouchers into a UTF-8 BOM CSV ledger with explicit gross, pre-borrowed, and net columns.
+   */
+  exportLedgerCsv(
+    params: ListVouchersParams,
+    currentUser: UserDTO,
+  ): { csv: string; filename: string } {
+    if (!canViewAllVouchers(currentUser)) {
+      throw new VoucherError(403, 'FORBIDDEN', '权限不足，仅财务、老板或管理员可导出台账');
+    }
+
+    const { items } = this.list(params, currentUser);
+    const headers = [
+      '单号',
+      '类型',
+      '状态',
+      '申请人',
+      '实际报销人',
+      '部门',
+      '事由',
+      '发生日期',
+      '费用总额(元)',
+      '预借抵扣(元)',
+      '实付/应退净额(元)',
+      '财务审核人',
+      '老板签字人',
+      '打款时间',
+      '银行流水/备注',
+    ];
+
+    const lines: string[] = [headers.map((h) => escapeCsvTextCell(h)).join(',')];
+
+    for (const v of items) {
+      const formData = v.formData ?? {};
+      const preBorrowedCents =
+        v.type === 'travel' && typeof formData['preBorrowedCents'] === 'number'
+          ? formData['preBorrowedCents']
+          : 0;
+      const netPayableCents =
+        v.type === 'travel'
+          ? typeof formData['netPayableCents'] === 'number'
+            ? formData['netPayableCents']
+            : computeTravelNetPayable(v.totalAmountCents, preBorrowedCents)
+          : v.totalAmountCents;
+
+      const actualClaimant = extractActualClaimant(v.type, formData, v.applicantName ?? '');
+      const remarkText = typeof formData['remark'] === 'string' ? formData['remark'].trim() : '';
+      const paymentAndRemark = [v.paymentRefNo, remarkText].filter(Boolean).join(' / ');
+
+      const rowCells = [
+        escapeCsvTextCell(v.voucherNo),
+        escapeCsvTextCell(VOUCHER_TYPE_LABELS[v.type]),
+        escapeCsvTextCell(VOUCHER_STATUS_LABELS[v.status]),
+        escapeCsvTextCell(v.applicantName),
+        escapeCsvTextCell(actualClaimant),
+        escapeCsvTextCell(v.department),
+        escapeCsvTextCell(v.title),
+        escapeCsvTextCell(v.occurredDate),
+        formatPlainYuan(v.totalAmountCents),
+        formatPlainYuan(preBorrowedCents),
+        formatPlainYuan(netPayableCents),
+        escapeCsvTextCell(v.financeReviewerName),
+        escapeCsvTextCell(v.bossSignerName),
+        escapeCsvTextCell(v.paidAt),
+        escapeCsvTextCell(paymentAndRemark),
+      ];
+
+      lines.push(rowCells.join(','));
+    }
+
+    const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+    return {
+      csv: `\uFEFF${lines.join('\r\n')}\r\n`,
+      filename: `ledger-${today}.csv`,
+    };
+  }
+}

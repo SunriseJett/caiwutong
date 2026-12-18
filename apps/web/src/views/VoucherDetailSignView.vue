@@ -1,0 +1,626 @@
+<script setup lang="ts">
+import { computed, onUnmounted, ref, watch } from 'vue';
+import { RouterLink, useRoute } from 'vue-router';
+import { formatCentsToYuan, type AttachmentDTO, type VoucherDTO } from '@caiwutong/shared';
+import { ApiError, apiFetch, apiFetchRaw } from '../lib/api';
+import { getDefaultRouteForUser, useAuthStore } from '../lib/auth-store';
+import {
+  APPROVAL_ACTION_LABELS,
+  VOUCHER_STATUS_BADGE_CLASS,
+  VOUCHER_STATUS_LABELS,
+  VOUCHER_TYPE_FULL_LABELS,
+  formatDateTimeShort,
+  formatFileSize,
+  getTravelNetPayableCents,
+  isNegativeTravelSettlement,
+} from '../lib/voucher-format';
+import InvoiceViewer from '../components/InvoiceViewer.vue';
+import SignaturePad from '../components/SignaturePad.vue';
+
+const route = useRoute();
+const auth = useAuthStore();
+
+const voucher = ref<VoucherDTO | null>(null);
+const loading = ref(false);
+const submitting = ref(false);
+const errorMsg = ref('');
+const successMsg = ref('');
+
+const signaturePadOpen = ref(false);
+const signError = ref('');
+const rejectPanelOpen = ref(false);
+const rejectComment = ref('');
+const invoiceDialogRef = ref<HTMLDialogElement | null>(null);
+
+const signatureImgUrl = ref('');
+const thumbUrls = ref<Record<string, string>>({});
+
+let loadSeq = 0;
+let assetSeq = 0;
+
+const voucherId = computed(() => String(route.params.id ?? ''));
+const isFromPush = computed(() => route.query.from === 'push');
+const backRoute = computed(() =>
+  auth.hasRole('boss') ? '/boss/pending' : getDefaultRouteForUser(auth.user.value),
+);
+
+const canBossSign = computed(
+  () => auth.hasRole('boss') && voucher.value?.status === 'pending_boss',
+);
+
+const travelNetCents = computed(() =>
+  voucher.value ? getTravelNetPayableCents(voucher.value) : null,
+);
+
+const isNegativeTravel = computed(() =>
+  voucher.value ? isNegativeTravelSettlement(voucher.value) : false,
+);
+
+const duplicateCount = computed(() =>
+  (voucher.value?.attachments ?? []).filter((a) => a.duplicateWarning).length,
+);
+
+function isPdfAttachment(att: AttachmentDTO): boolean {
+  return (
+    att.mimeType.toLowerCase() === 'application/pdf' ||
+    att.originalName.toLowerCase().endsWith('.pdf')
+  );
+}
+
+function revokeAllAssetUrls(): void {
+  if (signatureImgUrl.value) {
+    URL.revokeObjectURL(signatureImgUrl.value);
+    signatureImgUrl.value = '';
+  }
+  for (const url of Object.values(thumbUrls.value)) {
+    URL.revokeObjectURL(url);
+  }
+  thumbUrls.value = {};
+}
+
+async function loadProtectedAssets(v: VoucherDTO): Promise<void> {
+  const seq = ++assetSeq;
+  revokeAllAssetUrls();
+
+  if (v.hasBossSignature) {
+    try {
+      const res = await apiFetchRaw(`/api/vouchers/${encodeURIComponent(v.id)}/signature`);
+      const blob = await res.blob();
+      if (seq !== assetSeq) return;
+      signatureImgUrl.value = URL.createObjectURL(blob);
+    } catch {
+      // Non-blocking if signature cannot load
+    }
+  }
+
+  for (const att of v.attachments ?? []) {
+    if (isPdfAttachment(att)) continue;
+    try {
+      const qs = att.hasThumb ? '?thumb=true' : '';
+      const res = await apiFetchRaw(`/api/attachments/${encodeURIComponent(att.id)}/file${qs}`);
+      const blob = await res.blob();
+      if (seq !== assetSeq) return;
+      thumbUrls.value = {
+        ...thumbUrls.value,
+        [att.id]: URL.createObjectURL(blob),
+      };
+    } catch {
+      // Individual thumbnail errors should not block approval flow
+    }
+  }
+}
+
+async function fetchDetail(id: string): Promise<void> {
+  if (!id) return;
+  const seq = ++loadSeq;
+  loading.value = true;
+  errorMsg.value = '';
+  successMsg.value = '';
+  rejectPanelOpen.value = false;
+  rejectComment.value = '';
+
+  try {
+    const res = await apiFetch<{ voucher: VoucherDTO }>(`/api/vouchers/${encodeURIComponent(id)}`);
+    if (seq !== loadSeq) return;
+    voucher.value = res.voucher;
+    void loadProtectedAssets(res.voucher);
+  } catch (err) {
+    if (seq !== loadSeq) return;
+    voucher.value = null;
+    errorMsg.value =
+      err instanceof ApiError ? err.message : err instanceof Error ? err.message : '加载单据详情失败';
+  } finally {
+    if (seq === loadSeq) {
+      loading.value = false;
+    }
+  }
+}
+
+function openSignaturePad(): void {
+  signError.value = '';
+  signaturePadOpen.value = true;
+}
+
+async function handleSignConfirm(signatureDataUrl: string): Promise<void> {
+  if (!voucher.value || submitting.value) return;
+  submitting.value = true;
+  signError.value = '';
+  errorMsg.value = '';
+  successMsg.value = '';
+  try {
+    const res = await apiFetch<{ voucher: VoucherDTO }>(
+      `/api/vouchers/${encodeURIComponent(voucher.value.id)}/boss-sign`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          action: 'sign',
+          version: voucher.value.version,
+          signatureDataUrl,
+        }),
+      },
+    );
+    voucher.value = res.voucher;
+    signaturePadOpen.value = false;
+    successMsg.value = '签批完成！单据已批准并通知财务安排打款。';
+    void loadProtectedAssets(res.voucher);
+  } catch (err) {
+    signError.value =
+      err instanceof ApiError ? err.message : err instanceof Error ? err.message : '签批提交失败';
+  } finally {
+    submitting.value = false;
+  }
+}
+
+async function handleRejectConfirm(): Promise<void> {
+  if (!voucher.value || submitting.value) return;
+  const comment = rejectComment.value.trim();
+  if (!comment) {
+    errorMsg.value = '驳回单据必须填写驳回原因';
+    return;
+  }
+  submitting.value = true;
+  errorMsg.value = '';
+  successMsg.value = '';
+  try {
+    const res = await apiFetch<{ voucher: VoucherDTO }>(
+      `/api/vouchers/${encodeURIComponent(voucher.value.id)}/boss-sign`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          action: 'reject',
+          version: voucher.value.version,
+          comment,
+        }),
+      },
+    );
+    voucher.value = res.voucher;
+    rejectPanelOpen.value = false;
+    successMsg.value = '已驳回该单据并通知申请人修改。';
+  } catch (err) {
+    errorMsg.value =
+      err instanceof ApiError ? err.message : err instanceof Error ? err.message : '驳回提交失败';
+  } finally {
+    submitting.value = false;
+  }
+}
+
+function openInvoiceDialog(): void {
+  const dlg = invoiceDialogRef.value;
+  if (!dlg) return;
+  if (typeof dlg.showModal === 'function') {
+    dlg.showModal();
+  } else {
+    dlg.setAttribute('open', '');
+  }
+}
+
+function closeInvoiceDialog(): void {
+  const dlg = invoiceDialogRef.value;
+  if (!dlg) return;
+  if (typeof dlg.close === 'function') {
+    dlg.close();
+  } else {
+    dlg.removeAttribute('open');
+  }
+}
+
+function paymentTypeLabel(raw: unknown): string {
+  if (raw === 'loan' || raw === '员工借款') return '员工借款';
+  if (raw === 'vendor_payment' || raw === '对公付款') return '对公付款';
+  return String(raw ?? '—');
+}
+
+watch(
+  voucherId,
+  (id) => {
+    void fetchDetail(id);
+  },
+  { immediate: true },
+);
+
+onUnmounted(() => {
+  loadSeq += 1;
+  assetSeq += 1;
+  revokeAllAssetUrls();
+});
+</script>
+
+<template>
+  <div class="max-w-3xl mx-auto space-y-4 pb-24">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <RouterLink
+        :to="backRoute"
+        class="min-h-[44px] inline-flex items-center px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-surface-border rounded-sm hover:bg-slate-50"
+      >
+        ← 返回列表
+      </RouterLink>
+      <span
+        v-if="isFromPush"
+        class="px-2 py-0.5 text-[11px] font-medium rounded-sm bg-emerald-50 text-emerald-700 border border-emerald-200"
+      >
+        推送直达签批
+      </span>
+    </div>
+
+    <div
+      v-if="errorMsg"
+      role="alert"
+      class="px-3 py-2 text-xs text-red-700 bg-red-50 border border-red-200 rounded-sm"
+    >
+      {{ errorMsg }}
+    </div>
+
+    <div
+      v-if="successMsg"
+      role="status"
+      class="px-3 py-2.5 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-sm flex flex-wrap items-center justify-between gap-2"
+    >
+      <span>{{ successMsg }}</span>
+      <RouterLink
+        v-if="auth.hasRole('boss')"
+        to="/boss/pending"
+        class="underline font-semibold text-emerald-900"
+      >
+        返回待签列表
+      </RouterLink>
+    </div>
+
+    <div v-if="loading && !voucher" class="bg-white border border-surface-border rounded p-8 text-center text-sm text-slate-500">
+      正在加载单据详情...
+    </div>
+
+    <template v-else-if="voucher">
+      <!-- High-contrast summary card -->
+      <section class="bg-white border border-surface-border rounded p-4 sm:p-5 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="font-mono text-sm font-bold text-slate-900">{{ voucher.voucherNo }}</span>
+            <span class="px-2 py-0.5 text-xs rounded-sm bg-slate-100 text-slate-700 border border-surface-border">
+              {{ VOUCHER_TYPE_FULL_LABELS[voucher.type] }}
+            </span>
+          </div>
+          <span
+            class="px-2.5 py-0.5 text-xs font-semibold rounded-sm border"
+            :class="VOUCHER_STATUS_BADGE_CLASS[voucher.status]"
+          >
+            {{ VOUCHER_STATUS_LABELS[voucher.status] }}
+          </span>
+        </div>
+
+        <div class="space-y-1">
+          <h1 class="text-lg font-bold text-slate-900">{{ voucher.title }}</h1>
+          <div class="pt-2 flex flex-wrap items-baseline justify-between gap-2">
+            <div>
+              <div class="text-3xl font-extrabold text-brand tabular-nums tracking-tight">
+                ¥{{ formatCentsToYuan(voucher.totalAmountCents) }}
+              </div>
+              <div class="text-sm font-medium text-slate-700 mt-0.5">
+                大写：{{ voucher.totalAmountUpper }}
+              </div>
+            </div>
+            <div v-if="voucher.type === 'travel' && travelNetCents !== null" class="text-right">
+              <div
+                class="px-3 py-1.5 rounded-sm border text-xs font-semibold"
+                :class="
+                  isNegativeTravel
+                    ? 'bg-amber-50 border-amber-300 text-amber-900'
+                    : 'bg-brand-light border-sky-200 text-brand'
+                "
+              >
+                {{ isNegativeTravel ? '应退回公司：' : '应补付净额：' }}
+                <span class="tabular-nums">¥{{ formatCentsToYuan(Math.abs(travelNetCents)) }}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <dl class="grid grid-cols-2 sm:grid-cols-3 gap-3 pt-3 border-t border-slate-100 text-xs">
+          <div>
+            <dt class="text-slate-500">申请人</dt>
+            <dd class="font-semibold text-slate-900 mt-0.5">{{ voucher.applicantName || '—' }}</dd>
+          </div>
+          <div>
+            <dt class="text-slate-500">所属部门</dt>
+            <dd class="font-medium text-slate-800 mt-0.5">{{ voucher.department }}</dd>
+          </div>
+          <div>
+            <dt class="text-slate-500">发生日期</dt>
+            <dd class="font-medium text-slate-800 mt-0.5 tabular-nums">{{ voucher.occurredDate }}</dd>
+          </div>
+          <div v-if="voucher.type === 'expense' && voucher.formData?.actualClaimant">
+            <dt class="text-slate-500">实际报销人</dt>
+            <dd class="font-medium text-slate-800 mt-0.5">{{ String(voucher.formData.actualClaimant) }}</dd>
+          </div>
+          <template v-if="voucher.type === 'travel'">
+            <div v-if="voucher.formData?.actualTraveler">
+              <dt class="text-slate-500">实际出差人</dt>
+              <dd class="font-medium text-slate-800 mt-0.5">{{ String(voucher.formData.actualTraveler) }}</dd>
+            </div>
+            <div v-if="voucher.formData?.destination">
+              <dt class="text-slate-500">出差地点</dt>
+              <dd class="font-medium text-slate-800 mt-0.5">{{ String(voucher.formData.destination) }}</dd>
+            </div>
+            <div>
+              <dt class="text-slate-500">预借旅费</dt>
+              <dd class="font-medium text-slate-800 mt-0.5 tabular-nums">
+                ¥{{ formatCentsToYuan(Number(voucher.formData?.preBorrowedCents ?? 0)) }}
+              </dd>
+            </div>
+          </template>
+          <template v-if="voucher.type === 'payment'">
+            <div>
+              <dt class="text-slate-500">付款性质</dt>
+              <dd class="font-medium text-slate-800 mt-0.5">{{ paymentTypeLabel(voucher.formData?.paymentType) }}</dd>
+            </div>
+            <div v-if="voucher.formData?.payeeName">
+              <dt class="text-slate-500">收款人/单位</dt>
+              <dd class="font-medium text-slate-800 mt-0.5">{{ String(voucher.formData.payeeName) }}</dd>
+            </div>
+            <div v-if="voucher.formData?.expectedRepayDate">
+              <dt class="text-slate-500">预计归还日期</dt>
+              <dd class="font-medium text-slate-800 mt-0.5 tabular-nums">{{ String(voucher.formData.expectedRepayDate) }}</dd>
+            </div>
+          </template>
+        </dl>
+
+        <div
+          v-if="voucher.financeReviewerName || voucher.financeRemark"
+          class="p-3 rounded-sm bg-slate-50 border border-surface-border text-xs space-y-1"
+        >
+          <div class="font-semibold text-slate-800">
+            财务初审：{{ voucher.financeReviewerName || '财务' }}
+            <span v-if="voucher.financeReviewedAt" class="font-normal text-slate-500 ml-1">
+              （{{ formatDateTimeShort(voucher.financeReviewedAt) }}）
+            </span>
+          </div>
+          <p class="text-slate-700">{{ voucher.financeRemark || '初审通过，无补充备注' }}</p>
+        </div>
+
+        <div
+          v-if="voucher.bossRemark"
+          class="p-3 rounded-sm text-xs space-y-1"
+          :class="voucher.status === 'rejected' ? 'bg-red-50 border border-red-200 text-red-800' : 'bg-slate-50 border border-surface-border text-slate-800'"
+        >
+          <div class="font-semibold">老板意见</div>
+          <p>{{ voucher.bossRemark }}</p>
+        </div>
+
+        <div
+          v-if="voucher.hasBossSignature && signatureImgUrl"
+          class="p-3 rounded-sm bg-emerald-50/50 border border-emerald-200 space-y-2"
+        >
+          <div class="text-xs font-semibold text-emerald-900">
+            老板电子手写签批（{{ voucher.bossSignerName || '老板' }} · {{ formatDateTimeShort(voucher.bossSignedAt) }}）
+          </div>
+          <img
+            :src="signatureImgUrl"
+            alt="老板手写签名"
+            class="max-h-24 bg-white border border-surface-border rounded-sm p-1.5"
+          />
+        </div>
+      </section>
+
+      <!-- Collapsible Line Items -->
+      <details open class="bg-white border border-surface-border rounded p-4 sm:p-5">
+        <summary class="cursor-pointer text-sm font-semibold text-slate-900 select-none">
+          费用明细（{{ voucher.items?.length ?? 0 }} 项）
+        </summary>
+        <ul class="mt-3 divide-y divide-slate-100">
+          <li
+            v-for="item in voucher.items ?? []"
+            :key="item.id || `${item.category}-${item.description}`"
+            class="py-2.5 flex items-start justify-between gap-3 text-xs"
+          >
+            <div class="space-y-0.5 min-w-0">
+              <div class="flex items-center gap-2">
+                <span class="px-1.5 py-0.5 rounded-sm bg-slate-100 text-slate-700 font-medium">
+                  {{ item.category }}
+                </span>
+                <span class="text-slate-500 tabular-nums">{{ item.itemDate }}</span>
+              </div>
+              <p class="text-slate-900 font-medium">{{ item.description }}</p>
+            </div>
+            <span class="font-bold text-slate-900 tabular-nums shrink-0">
+              ¥{{ formatCentsToYuan(item.amountCents) }}
+            </span>
+          </li>
+        </ul>
+      </details>
+
+      <!-- Attachment Thumbnails -->
+      <section class="bg-white border border-surface-border rounded p-4 sm:p-5 space-y-3">
+        <div class="flex items-center justify-between gap-2">
+          <h2 class="text-sm font-semibold text-slate-900">
+            发票与凭证附件（{{ voucher.attachments?.length ?? 0 }}）
+          </h2>
+          <button
+            v-if="(voucher.attachments?.length ?? 0) > 0"
+            type="button"
+            class="min-h-[44px] px-3 py-1 text-xs font-medium text-brand border border-brand rounded-sm hover:bg-brand-light"
+            @click="openInvoiceDialog"
+          >
+            大图缩放 / 查看 PDF
+          </button>
+        </div>
+
+        <div
+          v-if="duplicateCount > 0"
+          role="alert"
+          class="px-3 py-2 text-xs text-amber-900 bg-amber-50 border border-amber-300 rounded-sm"
+        >
+          提示：包含 {{ duplicateCount }} 个疑似重复发票附件，请注意核对。
+        </div>
+
+        <p v-if="(voucher.attachments?.length ?? 0) === 0" class="text-xs text-slate-500">
+          未上传附件
+        </p>
+
+        <div v-else class="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+          <button
+            v-for="att in voucher.attachments"
+            :key="att.id"
+            type="button"
+            class="text-left p-2 rounded-sm border border-surface-border bg-slate-50 hover:border-brand space-y-1.5"
+            @click="openInvoiceDialog"
+          >
+            <img
+              v-if="thumbUrls[att.id]"
+              :src="thumbUrls[att.id]"
+              :alt="att.originalName"
+              class="w-full h-24 object-cover rounded-sm border border-slate-200 bg-white"
+            />
+            <div
+              v-else
+              class="w-full h-24 flex items-center justify-center rounded-sm border border-slate-200 bg-white text-xs font-semibold text-slate-600"
+            >
+              {{ isPdfAttachment(att) ? 'PDF 电子发票' : '附件预览' }}
+            </div>
+            <div class="text-[11px] font-medium text-slate-800 truncate">{{ att.originalName }}</div>
+            <div class="text-[10px] text-slate-500 tabular-nums">{{ formatFileSize(att.fileSize) }}</div>
+          </button>
+        </div>
+      </section>
+
+      <!-- Approval Logs -->
+      <details v-if="(voucher.approvalLogs?.length ?? 0) > 0" class="bg-white border border-surface-border rounded p-4 sm:p-5">
+        <summary class="cursor-pointer text-sm font-semibold text-slate-900 select-none">
+          审批流转日志（{{ voucher.approvalLogs?.length ?? 0 }}）
+        </summary>
+        <ul class="mt-3 space-y-2 text-xs">
+          <li
+            v-for="log in voucher.approvalLogs"
+            :key="log.id"
+            class="p-2.5 bg-slate-50 border border-slate-100 rounded-sm flex flex-wrap justify-between gap-2"
+          >
+            <div>
+              <span class="font-semibold text-slate-800">{{ log.operatorName || '系统' }}</span>
+              <span class="mx-1 text-slate-500">·</span>
+              <span class="text-brand font-medium">{{ APPROVAL_ACTION_LABELS[log.action] || log.action }}</span>
+              <p v-if="log.comment" class="text-slate-600 mt-0.5">{{ log.comment }}</p>
+            </div>
+            <span class="text-[11px] text-slate-500 tabular-nums">{{ formatDateTimeShort(log.createdAt) }}</span>
+          </li>
+        </ul>
+      </details>
+
+      <!-- Boss Reject Panel -->
+      <section
+        v-if="canBossSign && rejectPanelOpen"
+        class="bg-red-50 border border-red-200 rounded p-4 space-y-3"
+      >
+        <label class="block space-y-1">
+          <span class="block text-xs font-semibold text-red-900">填写驳回原因 *</span>
+          <textarea
+            v-model="rejectComment"
+            data-testid="boss-reject-comment"
+            rows="2"
+            placeholder="请说明驳回原因，退回给申请人修改"
+            class="w-full px-3 py-2 text-sm border border-red-300 rounded-sm bg-white"
+          />
+        </label>
+        <div class="flex items-center justify-end gap-2">
+          <button
+            type="button"
+            class="min-h-[44px] px-3 py-1.5 text-xs text-slate-700 bg-white border border-surface-border rounded-sm"
+            :disabled="submitting"
+            @click="rejectPanelOpen = false"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            data-testid="boss-reject-confirm-btn"
+            class="min-h-[44px] px-4 py-1.5 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded-sm disabled:opacity-50"
+            :disabled="submitting"
+            @click="handleRejectConfirm"
+          >
+            确认驳回
+          </button>
+        </div>
+      </section>
+
+      <!-- Sticky Bottom Boss Action Bar (3-step flow) -->
+      <div
+        v-if="canBossSign"
+        class="fixed bottom-12 md:bottom-0 inset-x-0 z-20 bg-white/95 backdrop-blur border-t border-surface-border px-4 py-3 safe-bottom-bar"
+      >
+        <div class="max-w-3xl mx-auto flex items-center gap-3">
+          <button
+            type="button"
+            data-testid="boss-reject-toggle-btn"
+            class="min-h-[44px] px-5 py-2.5 text-sm font-semibold text-red-700 bg-white border border-red-300 rounded-sm hover:bg-red-50"
+            :disabled="submitting"
+            @click="rejectPanelOpen = !rejectPanelOpen"
+          >
+            驳回
+          </button>
+          <button
+            type="button"
+            data-testid="boss-open-sign-btn"
+            class="min-h-[44px] flex-1 px-5 py-2.5 text-sm font-bold text-white bg-brand hover:bg-brand-hover rounded-sm shadow-sm"
+            :disabled="submitting"
+            @click="openSignaturePad"
+          >
+            立即手写签字
+          </button>
+        </div>
+      </div>
+
+      <!-- Fullscreen Signature Pad -->
+      <SignaturePad
+        v-model:open="signaturePadOpen"
+        :submitting="submitting"
+        :error-message="signError"
+        title="老板手写签批"
+        @clear-error="signError = ''"
+        @cancel="signError = ''"
+        @confirm="handleSignConfirm"
+      />
+
+      <!-- Full Attachment Viewer Dialog -->
+      <dialog
+        ref="invoiceDialogRef"
+        aria-labelledby="detail-invoice-dialog-title"
+        class="p-0 m-auto rounded border border-surface-border bg-white w-[calc(100%-1rem)] max-w-4xl h-[85dvh] backdrop:bg-slate-900/50"
+      >
+        <div class="h-full flex flex-col">
+          <div class="px-4 py-2.5 border-b border-surface-border bg-slate-50 flex items-center justify-between">
+            <h2 id="detail-invoice-dialog-title" class="text-sm font-semibold text-slate-900">
+              发票附件核验
+            </h2>
+            <button
+              type="button"
+              class="min-h-[44px] px-3 text-xs text-slate-600 border border-surface-border rounded-sm bg-white"
+              @click="closeInvoiceDialog"
+            >
+              关闭
+            </button>
+          </div>
+          <div class="flex-1 min-h-0 overflow-auto p-3">
+            <InvoiceViewer :attachments="voucher.attachments ?? []" />
+          </div>
+        </div>
+      </dialog>
+    </template>
+  </div>
+</template>

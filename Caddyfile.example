@@ -1,0 +1,14 @@
+# 复制本文件为 Caddyfile 后，将下方域名替换为你的实际公网域名：
+# cp Caddyfile.example Caddyfile
+# 然后启动：docker compose --profile vps up -d --build
+
+finance.example.com {
+	encode gzip zstd
+
+	# 允许单张发票图片/PDF 最大 15MB（含 multipart 表单开销）
+	request_body {
+		max_size 25MB
+	}
+
+	reverse_proxy app:3000
+}

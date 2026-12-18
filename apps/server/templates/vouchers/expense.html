@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <title>{{VOUCHER_NO}} - 费用报销单</title>
+    <style>
+      {{PAGE_SIZE_CSS}}
+      {{PRINT_BASE_CSS}}
+    </style>
+  </head>
+  <body class="{{PAPER_CLASS}}">
+    <div class="voucher-sheet">
+      {{REPRINT_WATERMARK}}
+      <div class="voucher-header">
+        <div class="company-name">{{COMPANY_NAME}}</div>
+        <h1 class="voucher-title">费用报销单</h1>
+        <div class="meta-strip">
+          <span>单据编号：<strong class="mono">{{VOUCHER_NO}}</strong></span>
+          <span>报销日期：<strong class="mono">{{OCCURRED_DATE}}</strong></span>
+          <span>附单据：<strong class="mono">{{ATTACHMENT_COUNT}}</strong> 张</span>
+        </div>
+      </div>
+
+      <table class="voucher-table">
+        <colgroup>
+          <col style="width: 12mm" />
+          <col style="width: 24mm" />
+          <col style="width: 26mm" />
+          <col />
+          <col style="width: 16mm" />
+          <col style="width: 28mm" />
+        </colgroup>
+        <tbody>
+          <tr>
+            <td class="label-cell">部门</td>
+            <td>{{DEPARTMENT}}</td>
+            <td class="label-cell">制单/申请人</td>
+            <td>{{APPLICANT_NAME}}</td>
+            <td class="label-cell">实际报销人</td>
+            <td>{{ACTUAL_CLAIMANT}}</td>
+          </tr>
+          <tr>
+            <td class="label-cell">报销事由</td>
+            <td colspan="3">{{TITLE}}</td>
+            <td class="label-cell">状态</td>
+            <td class="center-cell">{{STATUS_LABEL}}</td>
+          </tr>
+          <tr>
+            <th>序号</th>
+            <th>发生日期</th>
+            <th>费用类别</th>
+            <th>摘要说明</th>
+            <th>数量</th>
+            <th>金额（元）</th>
+          </tr>
+          {{ITEMS_ROWS}}
+          <tr class="total-row">
+            <td class="label-cell">合计</td>
+            <td colspan="4">人民币（大写）：<span class="total-upper">{{TOTAL_AMOUNT_UPPER}}</span></td>
+            <td class="amount-col">¥ {{TOTAL_AMOUNT_YUAN}}</td>
+          </tr>
+          <tr>
+            <td class="label-cell">备注</td>
+            <td colspan="5">{{REMARK}}</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div class="signature-bar">
+        <table class="signature-table">
+          <colgroup>
+            <col style="width: 25%" />
+            <col style="width: 25%" />
+            <col style="width: 25%" />
+            <col style="width: 25%" />
+          </colgroup>
+          <thead>
+            <tr>
+              <th>报销/经办人</th>
+              <th>财务审核</th>
+              <th>总经理审批</th>
+              <th>出纳/打款复核</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td class="sig-box">
+                <div class="sig-name">{{ACTUAL_CLAIMANT}}</div>
+                <div class="sig-meta">提交人：{{APPLICANT_NAME}}</div>
+                <div class="sig-meta mono">{{CREATED_AT_SHORT}}</div>
+              </td>
+              <td class="sig-box">
+                <div class="sig-name">{{FINANCE_REVIEWER_NAME}}</div>
+                <div class="sig-meta mono">{{FINANCE_REVIEWED_AT_SHORT}}</div>
+                <div class="sig-meta">{{FINANCE_REMARK}}</div>
+              </td>
+              <td class="sig-box">
+                {{BOSS_SIGNATURE_HTML}}
+                <div class="sig-name">{{BOSS_SIGNER_NAME}}</div>
+                <div class="sig-meta mono">{{BOSS_SIGNED_AT_SHORT}}</div>
+                <div class="sig-meta">{{BOSS_REMARK}}</div>
+              </td>
+              <td class="sig-box">
+                <div class="sig-name">{{PAID_BY_NAME}}</div>
+                <div class="sig-meta mono">{{PAID_AT_SHORT}}</div>
+                <div class="sig-meta mono">{{PAYMENT_REF_NO}}</div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="print-footer">
+        <span>纸张规格：{{PAPER_LABEL}}</span>
+        <span>历史打印次数：{{PRINT_COUNT}} 次</span>
+        <span class="mono">生成时间：{{GENERATED_AT_SHORT}}</span>
+      </div>
+    </div>
+  </body>
+</html>
