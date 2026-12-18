@@ -10,6 +10,7 @@ export interface AppConfig {
   demoSeed: boolean;
   nodeEnv: string;
   cookieSecure: boolean | undefined;
+  corsOrigins: string[];
   chromiumExecutablePath: string | undefined;
   wecomApiProxy: string | undefined;
   appVersion: string;
@@ -20,6 +21,7 @@ export interface ConfigOverrides {
   demoSeed?: boolean;
   jwtSecret?: string;
   cookieSecure?: boolean;
+  corsOrigins?: string[];
 }
 
 /**
@@ -74,6 +76,26 @@ function parseOptionalBoolean(raw: string | undefined): boolean | undefined {
   return undefined;
 }
 
+const DEFAULT_CAPACITOR_ORIGINS = [
+  'http://localhost',
+  'https://localhost',
+  'capacitor://localhost',
+] as const;
+
+function resolveCorsOrigins(explicitOrigins?: string[]): string[] {
+  const merged = new Set<string>(DEFAULT_CAPACITOR_ORIGINS);
+  const rawList = explicitOrigins ?? (process.env.CORS_ORIGINS ? process.env.CORS_ORIGINS.split(',') : []);
+
+  for (const item of rawList) {
+    const normalized = item.trim().replace(/\/+$/, '');
+    if (normalized && normalized !== '*') {
+      merged.add(normalized);
+    }
+  }
+
+  return Array.from(merged);
+}
+
 /**
  * Loads server configuration from environment variables and optional overrides.
  */
@@ -90,6 +112,7 @@ export function loadConfig(overrides: ConfigOverrides = {}): AppConfig {
     demoSeed: overrides.demoSeed ?? process.env.DEMO_SEED !== 'false',
     nodeEnv: process.env.NODE_ENV ?? 'development',
     cookieSecure: overrides.cookieSecure ?? parseOptionalBoolean(process.env.COOKIE_SECURE),
+    corsOrigins: resolveCorsOrigins(overrides.corsOrigins),
     chromiumExecutablePath: detectChromiumExecutablePath(),
     wecomApiProxy: process.env.WECOM_API_PROXY?.trim() || undefined,
     appVersion: process.env.APP_VERSION?.trim() || '0.1.0',

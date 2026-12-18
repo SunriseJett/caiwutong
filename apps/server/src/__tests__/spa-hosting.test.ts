@@ -32,6 +32,7 @@ function createFakeWebDist(): string {
 
 afterEach(() => {
   delete process.env.COOKIE_SECURE;
+  delete process.env.CORS_ORIGINS;
   delete process.env.NODE_ENV;
   delete process.env.WEB_DIST_DIR;
   while (tempDirs.length > 0) {
@@ -216,6 +217,87 @@ describe('SPA Static Hosting, Health demoMode & COOKIE_SECURE Override', () => {
       expect(res.statusCode).toBe(200);
       expect(res.headers['content-type']).toContain('text/html');
       expect(res.body).toContain('<div id="app"></div>');
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('allows Capacitor Android origins with CORS preflight and response headers while blocking disallowed origins', async () => {
+    const dataDir = createTempDir('caiwutong-cors-data-');
+    const webDistDir = createFakeWebDist();
+    process.env.CORS_ORIGINS = 'https://custom-app.example.com, *';
+
+    const app = await buildApp({ dataDir, demoSeed: true, webDistDir });
+    try {
+      // 1. OPTIONS preflight for http://localhost returns 204 directly without hitting auth or SPA
+      const preflightRes = await app.inject({
+        method: 'OPTIONS',
+        url: '/api/auth/login',
+        headers: {
+          origin: 'http://localhost',
+          'access-control-request-method': 'POST',
+          'access-control-request-headers': 'content-type,authorization',
+        },
+      });
+      expect(preflightRes.statusCode).toBe(204);
+      expect(preflightRes.body).toBe('');
+      expect(preflightRes.headers['vary']).toBe('Origin');
+      expect(preflightRes.headers['access-control-allow-origin']).toBe('http://localhost');
+      expect(preflightRes.headers['access-control-allow-methods']).toBe(
+        'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+      );
+      expect(preflightRes.headers['access-control-allow-headers']).toContain('Authorization');
+      expect(preflightRes.headers['access-control-allow-headers']).toContain('Content-Type');
+      expect(preflightRes.headers['access-control-expose-headers']).toBe('Content-Disposition');
+      expect(preflightRes.headers['access-control-max-age']).toBe('86400');
+
+      // 2. GET /api/health with https://localhost returns 200 with CORS header
+      const httpsLocalRes = await app.inject({
+        method: 'GET',
+        url: '/api/health',
+        headers: { origin: 'https://localhost' },
+      });
+      expect(httpsLocalRes.statusCode).toBe(200);
+      expect(httpsLocalRes.headers['vary']).toBe('Origin');
+      expect(httpsLocalRes.headers['access-control-allow-origin']).toBe('https://localhost');
+
+      // 3. capacitor://localhost and custom CORS_ORIGINS are also allowed
+      const capRes = await app.inject({
+        method: 'GET',
+        url: '/api/health',
+        headers: { origin: 'capacitor://localhost' },
+      });
+      expect(capRes.statusCode).toBe(200);
+      expect(capRes.headers['access-control-allow-origin']).toBe('capacitor://localhost');
+
+      const customRes = await app.inject({
+        method: 'GET',
+        url: '/api/health',
+        headers: { origin: 'https://custom-app.example.com' },
+      });
+      expect(customRes.statusCode).toBe(200);
+      expect(customRes.headers['access-control-allow-origin']).toBe(
+        'https://custom-app.example.com',
+      );
+
+      // 4. Disallowed origin must NOT receive Access-Control-Allow-Origin (even if '*' was in CORS_ORIGINS)
+      const evilRes = await app.inject({
+        method: 'GET',
+        url: '/api/health',
+        headers: { origin: 'https://evil.example.com' },
+      });
+      expect(evilRes.statusCode).toBe(200);
+      expect(evilRes.headers['vary']).toBe('Origin');
+      expect(evilRes.headers['access-control-allow-origin']).toBeUndefined();
+
+      const evilPreflight = await app.inject({
+        method: 'OPTIONS',
+        url: '/api/vouchers',
+        headers: { origin: 'https://evil.example.com' },
+      });
+      expect(evilPreflight.statusCode).toBe(204);
+      expect(evilPreflight.headers['vary']).toBe('Origin');
+      expect(evilPreflight.headers['access-control-allow-origin']).toBeUndefined();
     } finally {
       await app.close();
     }

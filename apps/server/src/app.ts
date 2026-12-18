@@ -73,6 +73,34 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<FastifyInsta
     },
   });
 
+  const allowedCorsOrigins = new Set(config.corsOrigins);
+  app.addHook('onRequest', async (request, reply) => {
+    const rawUrl = request.raw.url ?? request.url;
+    const queryIdx = rawUrl.indexOf('?');
+    const rawPath = queryIdx >= 0 ? rawUrl.slice(0, queryIdx) : rawUrl;
+    if (rawPath !== '/api' && !rawPath.startsWith('/api/')) {
+      return;
+    }
+
+    const rawOrigin = request.headers.origin;
+    const origin = Array.isArray(rawOrigin) ? rawOrigin[0] : rawOrigin;
+    if (origin) {
+      reply.header('Vary', 'Origin');
+      if (allowedCorsOrigins.has(origin)) {
+        reply
+          .header('Access-Control-Allow-Origin', origin)
+          .header('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS')
+          .header('Access-Control-Allow-Headers', 'Content-Type, Authorization')
+          .header('Access-Control-Expose-Headers', 'Content-Disposition')
+          .header('Access-Control-Max-Age', '86400');
+      }
+    }
+
+    if (request.method === 'OPTIONS') {
+      return reply.code(204).send();
+    }
+  });
+
   app.get('/api/health', async () => ({ ok: true, demoMode: config.demoSeed }));
 
   await app.register(authRoutes);
