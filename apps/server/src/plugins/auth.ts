@@ -3,6 +3,7 @@ import type { FastifyReply, FastifyRequest, preHandlerHookHandler } from 'fastif
 import type { AppConfig } from '../config.js';
 import type { AppDb } from '../db/index.js';
 import { AuthError, type AuthService } from '../services/auth.service.js';
+import type { ChromiumPool } from '../services/print.service.js';
 import type { VoucherNotifyEvent, VoucherService } from '../services/voucher.service.js';
 
 declare module 'fastify' {
@@ -11,6 +12,7 @@ declare module 'fastify' {
     appDb: AppDb;
     authService: AuthService;
     voucherService: VoucherService;
+    chromiumPool: ChromiumPool;
     notifyProvider?: unknown;
     notifyQueue?: {
       enqueue: (event: VoucherNotifyEvent) => void | Promise<void>;

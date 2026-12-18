@@ -1,0 +1,295 @@
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  color: #111111;
+  background: #ffffff;
+  font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", "Helvetica Neue", Arial, sans-serif;
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
+
+@media screen {
+  body {
+    background: #eef1f5;
+    padding: 6mm 0;
+  }
+
+  .voucher-sheet {
+    margin: 0 auto;
+    background: #ffffff;
+    box-shadow: 0 1mm 4mm rgba(15, 23, 42, 0.14);
+  }
+
+  .paper-a4-portrait .voucher-sheet {
+    width: 210mm;
+    min-height: 297mm;
+    padding: 12mm 14mm;
+  }
+
+  .paper-a5-landscape .voucher-sheet {
+    width: 210mm;
+    min-height: 148mm;
+    padding: 8mm 10mm;
+  }
+}
+
+@media print {
+  body {
+    background: #ffffff;
+    padding: 0;
+  }
+
+  .voucher-sheet {
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    box-shadow: none;
+  }
+}
+
+.voucher-sheet {
+  position: relative;
+  font-size: 9.5pt;
+  line-height: 1.4;
+}
+
+.voucher-header {
+  position: relative;
+  text-align: center;
+  margin-bottom: 3mm;
+}
+
+.company-name {
+  font-size: 10pt;
+  font-weight: 600;
+  color: #222222;
+  letter-spacing: 0.4mm;
+  margin-bottom: 0.8mm;
+}
+
+.voucher-title {
+  display: inline-block;
+  margin: 0;
+  padding: 0 6mm 1mm;
+  font-size: 15.5pt;
+  font-weight: 700;
+  letter-spacing: 1.5mm;
+  border-bottom: 0.6mm double #111111;
+}
+
+.meta-strip {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  margin-top: 2.2mm;
+  font-size: 8.8pt;
+}
+
+.meta-strip strong {
+  font-weight: 600;
+}
+
+.mono {
+  font-family: "SF Mono", "Menlo", "Monaco", "Consolas", "Liberation Mono", monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+table.voucher-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  border: 0.35mm solid #111111;
+}
+
+table.voucher-table th,
+table.voucher-table td {
+  border: 0.3mm solid #111111;
+  padding: 1.8mm 2.2mm;
+  vertical-align: middle;
+  font-size: 9pt;
+  line-height: 1.35;
+  word-break: break-word;
+}
+
+table.voucher-table th {
+  background: #f5f6f8;
+  font-weight: 600;
+  text-align: center;
+}
+
+.label-cell {
+  background: #f5f6f8;
+  font-weight: 600;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.center-cell {
+  text-align: center;
+}
+
+.num-col,
+.amount-col {
+  font-family: "SF Mono", "Menlo", "Monaco", "Consolas", "Liberation Mono", monospace;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.detail-row td {
+  height: 8.4mm;
+}
+
+.detail-row.blank-row td {
+  color: transparent;
+}
+
+.total-row td {
+  font-weight: 600;
+  background: #fafafa;
+}
+
+.total-upper {
+  letter-spacing: 0.3mm;
+}
+
+.signature-bar {
+  margin-top: 3mm;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+table.signature-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  border: 0.35mm solid #111111;
+}
+
+table.signature-table th,
+table.signature-table td {
+  border: 0.3mm solid #111111;
+  padding: 1.6mm 2.2mm;
+  font-size: 8.8pt;
+  vertical-align: top;
+}
+
+table.signature-table th {
+  background: #f5f6f8;
+  font-weight: 600;
+  text-align: center;
+}
+
+.sig-box {
+  height: 20mm;
+}
+
+.sig-name {
+  font-weight: 600;
+  margin-bottom: 0.8mm;
+}
+
+.sig-meta {
+  font-size: 7.8pt;
+  color: #333333;
+  line-height: 1.25;
+}
+
+.boss-signature-img {
+  display: block;
+  max-height: 12mm;
+  max-width: 36mm;
+  object-fit: contain;
+  margin: 0.5mm 0;
+}
+
+.print-footer {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 2mm;
+  font-size: 7.8pt;
+  color: #444444;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+.reprint-watermark {
+  position: absolute;
+  top: 2mm;
+  right: 2mm;
+  padding: 0.8mm 2.5mm;
+  border: 0.45mm solid #b91c1c;
+  border-radius: 1mm;
+  color: #b91c1c;
+  font-size: 9pt;
+  font-weight: 700;
+  letter-spacing: 0.5mm;
+  transform: rotate(-6deg);
+  opacity: 0.82;
+  pointer-events: none;
+}
+
+/* Compact physical layout for A5 Landscape (210mm x 148mm) */
+.paper-a5-landscape .voucher-sheet {
+  font-size: 8.3pt;
+  line-height: 1.25;
+}
+
+.paper-a5-landscape .voucher-header {
+  margin-bottom: 1.8mm;
+}
+
+.paper-a5-landscape .company-name {
+  font-size: 8.8pt;
+  margin-bottom: 0.4mm;
+}
+
+.paper-a5-landscape .voucher-title {
+  font-size: 13pt;
+  padding: 0 5mm 0.6mm;
+}
+
+.paper-a5-landscape .meta-strip {
+  margin-top: 1.2mm;
+  font-size: 8pt;
+}
+
+.paper-a5-landscape table.voucher-table th,
+.paper-a5-landscape table.voucher-table td {
+  padding: 1.05mm 1.6mm;
+  font-size: 8pt;
+  line-height: 1.22;
+}
+
+.paper-a5-landscape .detail-row td {
+  height: 5.8mm;
+}
+
+.paper-a5-landscape .signature-bar {
+  margin-top: 1.8mm;
+}
+
+.paper-a5-landscape table.signature-table th,
+.paper-a5-landscape table.signature-table td {
+  padding: 1.1mm 1.6mm;
+  font-size: 7.8pt;
+}
+
+.paper-a5-landscape .sig-box {
+  height: 13.5mm;
+}
+
+.paper-a5-landscape .boss-signature-img {
+  max-height: 9mm;
+  max-width: 28mm;
+}
+
+.paper-a5-landscape .print-footer {
+  margin-top: 1.2mm;
+  font-size: 7.2pt;
+}
