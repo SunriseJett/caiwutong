@@ -3,13 +3,18 @@ import type { FastifyReply, FastifyRequest, preHandlerHookHandler } from 'fastif
 import type { AppConfig } from '../config.js';
 import type { AppDb } from '../db/index.js';
 import { AuthError, type AuthService } from '../services/auth.service.js';
+import type { VoucherNotifyEvent, VoucherService } from '../services/voucher.service.js';
 
 declare module 'fastify' {
   interface FastifyInstance {
     appConfig: AppConfig;
     appDb: AppDb;
     authService: AuthService;
+    voucherService: VoucherService;
     notifyProvider?: unknown;
+    notifyQueue?: {
+      enqueue: (event: VoucherNotifyEvent) => void | Promise<void>;
+    };
   }
 
   interface FastifyRequest {
