@@ -15,6 +15,7 @@ services:
       WEB_DIST_DIR: /app/apps/web/dist
       CHROMIUM_EXECUTABLE_PATH: /usr/bin/chromium
       DEMO_SEED: ${DEMO_SEED:-true}
+      INITIAL_ADMIN_PASSWORD: ${INITIAL_ADMIN_PASSWORD:-}
       COOKIE_SECURE: ${COOKIE_SECURE:-}
       JWT_SECRET: ${JWT_SECRET:-}
       WECOM_API_PROXY: ${WECOM_API_PROXY:-}
@@ -49,7 +50,7 @@ services:
       - app
     command: tunnel --no-autoupdate run
     environment:
-      TUNNEL_TOKEN: ${CF_TUNNEL_TOKEN}
+      TUNNEL_TOKEN: ${CF_TUNNEL_TOKEN:-}
 
 volumes:
   caddy_data:
