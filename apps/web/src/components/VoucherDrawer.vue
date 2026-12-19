@@ -392,7 +392,7 @@ function paymentMethodText(value: unknown): string {
     v-if="open"
     data-testid="voucher-drawer"
     aria-label="单据审单抽屉"
-    class="bg-white border border-surface-border rounded shadow-sm flex flex-col overflow-hidden"
+    class="bg-white border border-surface-border rounded shadow-sm flex flex-col overflow-hidden lg:sticky lg:top-16"
   >
     <header class="px-4 py-3 border-b border-surface-border bg-slate-50 flex flex-wrap items-center justify-between gap-2">
       <div class="min-w-0 flex flex-wrap items-center gap-2">
@@ -445,7 +445,7 @@ function paymentMethodText(value: unknown): string {
       正在加载单据详情与发票附件...
     </div>
 
-    <div v-else-if="detail" class="p-4 space-y-4 overflow-y-auto max-h-[calc(100vh-12rem)]">
+    <div v-else-if="detail" class="p-4 space-y-4 overflow-y-auto max-h-[calc(100dvh-10rem)] scroll-pt-2">
       <div
         v-if="duplicateAttachments.length > 0"
         role="alert"
@@ -561,6 +561,11 @@ function paymentMethodText(value: unknown): string {
                   <dd class="text-slate-900 tabular-nums inline">{{ String(detail.formData.expectedRepayDate) }}</dd>
                 </div>
               </template>
+
+              <div v-if="String(detail.formData?.remark ?? '').trim()" class="col-span-2">
+                <dt class="text-slate-500 inline">备注：</dt>
+                <dd class="text-slate-900 inline">{{ String(detail.formData?.remark).trim() }}</dd>
+              </div>
             </dl>
 
             <div class="pt-2 border-t border-slate-100 flex items-baseline justify-between gap-2">

@@ -119,11 +119,33 @@ function asText(value: unknown): string {
   return String(value);
 }
 
-function formatShortTimestamp(iso: string | null | undefined): string {
+export function formatShortTimestamp(iso: string | null | undefined): string {
   if (!iso) {
     return '';
   }
-  return iso.replace('T', ' ').slice(0, 16);
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    return iso.replace('T', ' ').slice(0, 16);
+  }
+  const timeZone = process.env.PRINT_TIMEZONE?.trim() || 'Asia/Shanghai';
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(date);
+    const lookup = (type: Intl.DateTimeFormatPartTypes) =>
+      parts.find((p) => p.type === type)?.value ?? '';
+    const hourRaw = lookup('hour');
+    const hour = hourRaw === '24' ? '00' : hourRaw;
+    return `${lookup('year')}-${lookup('month')}-${lookup('day')} ${hour}:${lookup('minute')}`;
+  } catch {
+    return iso.replace('T', ' ').slice(0, 16);
+  }
 }
 
 function resolveBundledTemplatesDir(): string {
@@ -254,11 +276,16 @@ export async function renderVoucherHtml(
     ? `<div class="reprint-watermark">复打件 · 第 ${voucherDetail.printCount + 1} 次</div>`
     : '';
 
+  const realAttachmentCount = Array.isArray(voucherDetail.attachments)
+    ? voucherDetail.attachments.length
+    : null;
   const attachmentCountRaw = formData['attachmentCount'];
   const attachmentCount =
-    typeof attachmentCountRaw === 'number' && Number.isFinite(attachmentCountRaw)
-      ? String(attachmentCountRaw)
-      : String(voucherDetail.attachments?.length ?? 0);
+    realAttachmentCount !== null
+      ? String(realAttachmentCount)
+      : typeof attachmentCountRaw === 'number' && Number.isFinite(attachmentCountRaw)
+        ? String(attachmentCountRaw)
+        : '0';
 
   const preBorrowedCents =
     typeof formData['preBorrowedCents'] === 'number' &&

@@ -589,4 +589,108 @@ describe('Auth, Refresh Token Rotation, RBAC & SQLite Backup', () => {
       appDb.close();
     }
   });
+
+  it('exposes GET /api/auth/session with 200 for unauthenticated, authenticated, and refresh-only states', async () => {
+    const dataDir = createTempDir();
+    const app = await buildApp({ dataDir, demoSeed: true });
+
+    try {
+      // Unauthenticated -> 200 without 401 noise
+      const anonRes = await app.inject({
+        method: 'GET',
+        url: '/api/auth/session',
+      });
+      expect(anonRes.statusCode).toBe(200);
+      expect(anonRes.json()).toEqual({
+        authenticated: false,
+        user: null,
+        canRefresh: false,
+      });
+
+      // Login with web cookie mode
+      const bossSeed = DEMO_SEED_ACCOUNTS.find((a) => a.username === 'boss')!;
+      const loginRes = await app.inject({
+        method: 'POST',
+        url: '/api/auth/login',
+        payload: { username: 'boss', password: bossSeed.password, clientType: 'web' },
+      });
+      expect(loginRes.statusCode).toBe(200);
+      const cookies = parseSetCookies(loginRes.headers['set-cookie']);
+
+      const authedRes = await app.inject({
+        method: 'GET',
+        url: '/api/auth/session',
+        headers: {
+          cookie: `cwt_access=${cookies['cwt_access']!.value}; cwt_refresh=${cookies['cwt_refresh']!.value}`,
+        },
+      });
+      expect(authedRes.statusCode).toBe(200);
+      const authedBody = authedRes.json<{
+        authenticated: boolean;
+        user: { username: string } | null;
+        canRefresh: boolean;
+      }>();
+      expect(authedBody.authenticated).toBe(true);
+      expect(authedBody.user?.username).toBe('boss');
+      expect(authedBody.canRefresh).toBe(true);
+
+      // Refresh-only cookie (e.g., expired/missing access cookie)
+      const refreshOnlyRes = await app.inject({
+        method: 'GET',
+        url: '/api/auth/session',
+        headers: {
+          cookie: `cwt_refresh=${cookies['cwt_refresh']!.value}`,
+        },
+      });
+      expect(refreshOnlyRes.statusCode).toBe(200);
+      expect(refreshOnlyRes.json()).toEqual({
+        authenticated: false,
+        user: null,
+        canRefresh: true,
+      });
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('seeds readable sample PNG invoice attachments on demo-voucher-2 and demo-voucher-4', async () => {
+    const dataDir = createTempDir();
+    const app = await buildApp({ dataDir, demoSeed: true });
+
+    try {
+      const finSeed = DEMO_SEED_ACCOUNTS.find((a) => a.username === 'finance')!;
+      const loginRes = await app.inject({
+        method: 'POST',
+        url: '/api/auth/login',
+        payload: { username: 'finance', password: finSeed.password, clientType: 'android' },
+      });
+      const { accessToken } = loginRes.json<{ accessToken: string }>();
+
+      for (const voucherId of ['demo-voucher-2', 'demo-voucher-4']) {
+        const detailRes = await app.inject({
+          method: 'GET',
+          url: `/api/vouchers/${voucherId}`,
+          headers: { authorization: `Bearer ${accessToken}` },
+        });
+        expect(detailRes.statusCode).toBe(200);
+        const detail = detailRes.json<{ voucher: { attachments: Array<{ id: string; mimeType: string }> } }>();
+        expect(detail.voucher.attachments).toHaveLength(1);
+        const att = detail.voucher.attachments[0]!;
+        expect(att.mimeType).toBe('image/png');
+
+        const fileRes = await app.inject({
+          method: 'GET',
+          url: `/api/attachments/${att.id}/file`,
+          headers: { authorization: `Bearer ${accessToken}` },
+        });
+        expect(fileRes.statusCode).toBe(200);
+        expect(fileRes.headers['content-type']).toContain('image/png');
+        expect(fileRes.rawPayload.subarray(0, 8)).toEqual(
+          Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+        );
+      }
+    } finally {
+      await app.close();
+    }
+  });
 });

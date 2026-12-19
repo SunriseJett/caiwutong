@@ -89,9 +89,37 @@ async function initAuth(): Promise<UserDTO | null> {
 
   initInFlight = (async () => {
     try {
-      const data = await apiFetch<{ user: UserDTO }>('/api/auth/me');
-      user.value = data.user;
-      await fetchSettingsQuietly();
+      if (isNativeApp()) {
+        const { accessToken, refreshToken } = await getStoredTokens();
+        if (!accessToken && !refreshToken) {
+          user.value = null;
+          return null;
+        }
+        const data = await apiFetch<{ user: UserDTO }>('/api/auth/me');
+        user.value = data.user;
+        await fetchSettingsQuietly();
+      } else {
+        const session = await apiFetch<{
+          authenticated?: boolean;
+          user: UserDTO | null;
+          canRefresh?: boolean;
+        }>('/api/auth/session', { skipAuthRefresh: true });
+
+        if (session.user) {
+          user.value = session.user;
+          await fetchSettingsQuietly();
+        } else if (session.canRefresh) {
+          const refreshed = await apiFetch<{ user: UserDTO }>('/api/auth/refresh', {
+            method: 'POST',
+            body: JSON.stringify({ clientType: 'web' }),
+            skipAuthRefresh: true,
+          });
+          user.value = refreshed.user;
+          await fetchSettingsQuietly();
+        } else {
+          user.value = null;
+        }
+      }
     } catch {
       user.value = null;
     } finally {

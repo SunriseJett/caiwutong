@@ -1,9 +1,142 @@
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import { centsToChineseUpper, type UserRole } from '@caiwutong/shared';
 import { count } from 'drizzle-orm';
 import type { AppDb } from './index.js';
 import { approvalLogs, systemSettings, users, voucherItems, vouchers } from './schema.js';
 import { hashPassword } from '../services/auth.service.js';
+import { saveAttachmentFile } from '../services/storage.service.js';
+
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i += 1) {
+    let c = i;
+    for (let j = 0; j < 8; j += 1) {
+      c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(buf: Buffer): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i += 1) {
+    c = CRC32_TABLE[(c ^ buf[i]!) & 0xff]! ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type: string, data: Buffer): Buffer {
+  const typeBuf = Buffer.from(type, 'ascii');
+  const lenBuf = Buffer.alloc(4);
+  lenBuf.writeUInt32BE(data.length, 0);
+  const crcBuf = Buffer.alloc(4);
+  crcBuf.writeUInt32BE(crc32(Buffer.concat([typeBuf, data])), 0);
+  return Buffer.concat([lenBuf, typeBuf, data, crcBuf]);
+}
+
+function buildDemoInvoicePng(variant: 'travel' | 'expense'): Buffer {
+  const width = 480;
+  const height = 300;
+  const stride = 1 + width * 3;
+  const raw = Buffer.alloc(stride * height);
+
+  const isTravel = variant === 'travel';
+  const headerRgb: [number, number, number] = isTravel ? [30, 58, 95] : [15, 118, 110];
+  const accentRgb: [number, number, number] = isTravel ? [2, 132, 199] : [185, 28, 28];
+
+  const fillPixel = (x: number, y: number, r: number, g: number, b: number) => {
+    const off = y * stride + 1 + x * 3;
+    raw[off] = r;
+    raw[off + 1] = g;
+    raw[off + 2] = b;
+  };
+
+  for (let y = 0; y < height; y += 1) {
+    raw[y * stride] = 0;
+    for (let x = 0; x < width; x += 1) {
+      const isOuterBorder = x < 8 || x >= width - 8 || y < 8 || y >= height - 8;
+      if (isOuterBorder) {
+        fillPixel(x, y, 203, 213, 225);
+        continue;
+      }
+
+      if (y >= 16 && y < 62 && x >= 16 && x < width - 16) {
+        fillPixel(x, y, headerRgb[0], headerRgb[1], headerRgb[2]);
+        continue;
+      }
+
+      const inStamp =
+        x >= 352 &&
+        x < 448 &&
+        y >= (isTravel ? 82 : 76) &&
+        y < (isTravel ? 124 : 118) &&
+        (x < 356 || x >= 444 || y < (isTravel ? 86 : 80) || y >= (isTravel ? 120 : 114));
+      if (inStamp) {
+        fillPixel(x, y, accentRgb[0], accentRgb[1], accentRgb[2]);
+        continue;
+      }
+
+      const inRule =
+        x >= 28 &&
+        x < width - 28 &&
+        (y === 140 || y === 178 || y === 216 || y === 254);
+      if (inRule) {
+        fillPixel(x, y, 148, 163, 184);
+        continue;
+      }
+
+      const inLeftLabelBar =
+        x >= 32 &&
+        x < 118 &&
+        ((y >= 92 && y < 104) ||
+          (y >= 152 && y < 164) ||
+          (y >= 190 && y < 202) ||
+          (y >= 228 && y < 240));
+      if (inLeftLabelBar) {
+        fillPixel(x, y, 71, 85, 105);
+        continue;
+      }
+
+      const inValueBar =
+        ((y >= 94 && y < 102 && x >= 134 && x < (isTravel ? 310 : 280)) ||
+          (y >= 154 && y < 162 && x >= 134 && x < (isTravel ? 380 : 340)) ||
+          (y >= 192 && y < 200 && x >= 134 && x < (isTravel ? 290 : 395)) ||
+          (y >= 230 && y < 238 && x >= 134 && x < (isTravel ? 360 : 260)));
+      if (inValueBar) {
+        fillPixel(x, y, 100, 116, 139);
+        continue;
+      }
+
+      const inTotalHighlight = y >= 264 && y < 282 && x >= 280 && x < width - 28;
+      if (inTotalHighlight) {
+        fillPixel(x, y, accentRgb[0], accentRgb[1], accentRgb[2]);
+        continue;
+      }
+
+      fillPixel(x, y, 255, 255, 255);
+    }
+  }
+
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 2; // RGB
+  ihdr[10] = 0; // compression
+  ihdr[11] = 0; // filter
+  ihdr[12] = 0; // interlace
+
+  const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const compressed = zlib.deflateSync(raw);
+  return Buffer.concat([
+    signature,
+    pngChunk('IHDR', ihdr),
+    pngChunk('IDAT', compressed),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
+}
 
 export interface DemoAccountDef {
   id: string;
@@ -193,7 +326,7 @@ export async function seedDatabase(appDb: AppDb, opts: { demoSeed: boolean }): P
         title: '办公耗材与顺丰快递费报销',
         occurredDate: '2026-12-18',
         totalAmountCents: 68000,
-        formData: { actualClaimant: '张敏', attachmentCount: 2, remark: '12月日常办公采购' },
+        formData: { actualClaimant: '张敏', attachmentCount: 0, remark: '12月日常办公采购' },
         financeReviewerId: null,
         financeReviewedAt: null,
         financeRemark: null,
@@ -235,7 +368,7 @@ export async function seedDatabase(appDb: AppDb, opts: { demoSeed: boolean }): P
           destination: '上海',
           preBorrowedCents: 100000,
           netPayableCents: 242000,
-          attachmentCount: 4,
+          attachmentCount: 1,
         },
         financeReviewerId: null,
         financeReviewedAt: null,
@@ -291,6 +424,7 @@ export async function seedDatabase(appDb: AppDb, opts: { demoSeed: boolean }): P
           bankName: '招商银行高新支行',
           bankAccount: '755901234567890',
           paymentMethod: 'bank_transfer',
+          attachmentCount: 0,
           remark: '季度对公结算款',
         },
         financeReviewerId: 'demo-user-finance',
@@ -444,4 +578,22 @@ export async function seedDatabase(appDb: AppDb, opts: { demoSeed: boolean }): P
       }
     }
   })();
+
+  await saveAttachmentFile({
+    appDb,
+    voucherId: 'demo-voucher-2',
+    uploadedBy: 'demo-user-hr',
+    kind: 'invoice',
+    originalName: '示例-上海差旅高铁电子票.png',
+    buffer: buildDemoInvoicePng('travel'),
+  });
+
+  await saveAttachmentFile({
+    appDb,
+    voucherId: 'demo-voucher-4',
+    uploadedBy: 'demo-user-hr',
+    kind: 'invoice',
+    originalName: '示例-客户答谢餐饮发票.png',
+    buffer: buildDemoInvoicePng('expense'),
+  });
 }

@@ -1,7 +1,7 @@
 import { loginSchema } from '@caiwutong/shared';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { authenticate } from '../plugins/auth.js';
+import { authenticate, resolveOptionalUser } from '../plugins/auth.js';
 import { AuthError } from '../services/auth.service.js';
 
 const ACCESS_COOKIE_NAME = 'cwt_access';
@@ -188,6 +188,16 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
 
     clearAuthCookies(request, reply, app.appConfig.nodeEnv, app.appConfig.cookieSecure);
     return reply.code(200).send({ ok: true });
+  });
+
+  app.get('/api/auth/session', async (request, reply) => {
+    const user = await resolveOptionalUser(request);
+    const canRefresh = Boolean(request.cookies?.[REFRESH_COOKIE_NAME]);
+    return reply.code(200).send({
+      authenticated: Boolean(user),
+      user,
+      canRefresh,
+    });
   });
 
   app.get('/api/auth/me', { preHandler: [authenticate] }, async (request, reply) => {

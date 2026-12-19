@@ -38,6 +38,27 @@ function extractBearerToken(authHeader: string | undefined): string | null {
 }
 
 /**
+ * Attempts to resolve an authenticated active user without sending a 401 response.
+ * Returns `null` when credentials are missing, expired, or invalid.
+ */
+export async function resolveOptionalUser(request: FastifyRequest): Promise<UserDTO | null> {
+  const bearerToken = extractBearerToken(request.headers.authorization);
+  const cookieToken = request.cookies?.cwt_access;
+  const token = bearerToken ?? cookieToken;
+
+  if (!token) {
+    return null;
+  }
+
+  try {
+    const payload = await request.server.authService.verifyAccessToken(token);
+    return request.server.authService.getActiveUserById(payload.userId) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Fastify preHandler that verifies either `Authorization: Bearer <token>` or `cwt_access` HttpOnly cookie.
  */
 export async function authenticate(

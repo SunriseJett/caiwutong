@@ -927,4 +927,54 @@ describe('Finance workbench, InvoiceViewer, PrintPreviewModal, VoucherDrawer, an
       { ...paidVoucher, attachments: [extraAttachment] },
     ]);
   });
+
+  it('LedgerView renders — for unpaid voucher paidAt column and formatted date when paidAt is set', async () => {
+    const auth = useAuthStore();
+    auth.user.value = makeFinanceUser();
+    auth.initialized.value = true;
+
+    const unpaidVoucher = makeVoucher({
+      id: 'v-unpaid-1',
+      voucherNo: 'FY-20261219-010',
+      status: 'pending_boss',
+      paidAt: null,
+      updatedAt: '2026-12-19T05:21:00.000Z',
+    });
+    const paidVoucher = makeVoucher({
+      id: 'v-paid-2',
+      voucherNo: 'FY-20261219-011',
+      status: 'paid',
+      paidAt: '2026-12-19T06:30:00.000Z',
+      updatedAt: '2026-12-19T06:30:00.000Z',
+    });
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.startsWith('/api/vouchers')) {
+        return jsonResponse({
+          items: [unpaidVoucher, paidVoucher],
+          total: 2,
+          statusCounts: {
+            draft: 0,
+            pending_finance: 0,
+            pending_boss: 1,
+            approved: 0,
+            paid: 1,
+            rejected: 0,
+            voided: 0,
+          },
+        });
+      }
+      return jsonResponse({}, 404);
+    }) as typeof fetch;
+
+    const wrapper = mount(LedgerView);
+    await flushPromises();
+
+    const rows = wrapper.findAll('tbody tr');
+    expect(rows).toHaveLength(2);
+    expect(rows[0]!.find('td[data-label="归档时间"]').text()).toBe('—');
+    expect(rows[1]!.find('td[data-label="归档时间"]').text()).not.toBe('—');
+    expect(rows[1]!.find('td[data-label="归档时间"]').text()).toMatch(/2026-12-19 \d{2}:\d{2}/);
+  });
 });

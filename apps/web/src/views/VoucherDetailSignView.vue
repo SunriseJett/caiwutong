@@ -246,7 +246,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="max-w-3xl mx-auto space-y-4 pb-24">
+  <div class="max-w-3xl mx-auto space-y-4" :class="canBossSign ? 'pb-36 md:pb-28' : 'pb-8'">
     <div class="flex flex-wrap items-center justify-between gap-2">
       <RouterLink
         :to="backRoute"
@@ -381,6 +381,10 @@ onUnmounted(() => {
               <dd class="font-medium text-slate-800 mt-0.5 tabular-nums">{{ String(voucher.formData.expectedRepayDate) }}</dd>
             </div>
           </template>
+          <div v-if="String(voucher.formData?.remark ?? '').trim()" class="col-span-2 sm:col-span-3">
+            <dt class="text-slate-500">备注</dt>
+            <dd class="font-medium text-slate-800 mt-0.5">{{ String(voucher.formData?.remark).trim() }}</dd>
+          </div>
         </dl>
 
         <div

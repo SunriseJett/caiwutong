@@ -171,7 +171,7 @@ onMounted(() => {
       <div
         role="tablist"
         aria-label="单据状态筛选"
-        class="flex items-center gap-1 overflow-x-auto border-b border-surface-border pb-px"
+        class="flex flex-wrap items-center gap-x-1 gap-y-1 border-b border-surface-border pb-1"
       >
         <button
           v-for="tab in STATUS_TABS"
@@ -180,7 +180,7 @@ onMounted(() => {
           type="button"
           role="tab"
           :aria-selected="activeStatus === tab.key ? 'true' : 'false'"
-          class="shrink-0 inline-flex items-center gap-1.5 px-3 py-2 text-xs transition-colors"
+          class="shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs transition-colors"
           :class="
             activeStatus === tab.key
               ? 'text-brand font-semibold'
@@ -280,7 +280,7 @@ onMounted(() => {
     <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
       <section
         :class="drawerOpen ? 'lg:col-span-5' : 'lg:col-span-12'"
-        class="bg-white border border-surface-border rounded overflow-hidden"
+        class="min-w-0 bg-white border border-surface-border rounded overflow-hidden"
       >
         <div
           tabindex="0"
@@ -295,12 +295,12 @@ onMounted(() => {
             </caption>
             <thead class="bg-slate-50 text-slate-600 border-b border-surface-border">
               <tr>
-                <th scope="col" class="text-left font-medium px-3 py-2 whitespace-nowrap">单据号</th>
-                <th scope="col" class="text-left font-medium px-3 py-2 whitespace-nowrap">类型</th>
-                <th scope="col" class="text-left font-medium px-3 py-2">事由 / 部门</th>
-                <th scope="col" class="text-left font-medium px-3 py-2 whitespace-nowrap">申请人</th>
-                <th scope="col" class="text-right font-medium px-3 py-2 whitespace-nowrap">金额 (元)</th>
-                <th scope="col" class="text-left font-medium px-3 py-2 whitespace-nowrap">状态</th>
+                <th scope="col" class="text-left font-medium px-2.5 py-2 whitespace-nowrap">单据号</th>
+                <th scope="col" class="text-left font-medium px-2.5 py-2 whitespace-nowrap">类型</th>
+                <th scope="col" class="text-left font-medium px-2.5 py-2">事由 / 部门</th>
+                <th scope="col" class="text-left font-medium px-2.5 py-2 whitespace-nowrap">申请人</th>
+                <th scope="col" class="text-right font-medium px-2.5 py-2 whitespace-nowrap">金额 (元)</th>
+                <th scope="col" class="text-left font-medium px-2.5 py-2 whitespace-nowrap">状态</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-slate-100">
@@ -327,7 +327,7 @@ onMounted(() => {
                 "
                 @click="openRowDrawer(voucher)"
               >
-                <td data-label="单据号" class="px-3 py-2 font-mono text-slate-900 whitespace-nowrap tabular-nums">
+                <td data-label="单据号" class="px-2.5 py-2 font-mono text-slate-900 whitespace-nowrap tabular-nums">
                   <div class="flex items-center gap-1.5">
                     <span>{{ voucher.voucherNo }}</span>
                     <span
@@ -339,22 +339,22 @@ onMounted(() => {
                     </span>
                   </div>
                 </td>
-                <td data-label="类型" class="px-3 py-2 text-slate-700 whitespace-nowrap">
+                <td data-label="类型" class="px-2.5 py-2 text-slate-700 whitespace-nowrap">
                   {{ VOUCHER_TYPE_LABELS[voucher.type] }}
                 </td>
-                <td data-label="事由" class="px-3 py-2 text-slate-800 max-w-[220px]">
+                <td data-label="事由" class="px-2.5 py-2 text-slate-800 max-w-[200px]">
                   <p class="font-medium truncate">{{ voucher.title }}</p>
                   <p class="text-[11px] text-slate-500 truncate">
                     {{ voucher.department }} · <span class="tabular-nums">{{ voucher.occurredDate }}</span>
                   </p>
                 </td>
-                <td data-label="申请人" class="px-3 py-2 text-slate-700 whitespace-nowrap">
+                <td data-label="申请人" class="px-2.5 py-2 text-slate-700 whitespace-nowrap">
                   {{ voucher.applicantName || '—' }}
                 </td>
-                <td data-label="金额" class="px-3 py-2 text-right font-semibold text-slate-900 tabular-nums whitespace-nowrap">
+                <td data-label="金额" class="px-2.5 py-2 text-right font-semibold text-slate-900 tabular-nums whitespace-nowrap">
                   {{ formatYuan(voucher.totalAmountCents) }}
                 </td>
-                <td data-label="状态" class="px-3 py-2 whitespace-nowrap">
+                <td data-label="状态" class="px-2.5 py-2 whitespace-nowrap">
                   <span
                     class="inline-flex items-center px-1.5 py-0.5 text-[11px] font-medium rounded-sm border"
                     :class="VOUCHER_STATUS_BADGE_CLASS[voucher.status]"
@@ -368,7 +368,7 @@ onMounted(() => {
         </div>
       </section>
 
-      <div v-if="drawerOpen" class="lg:col-span-7">
+      <div v-if="drawerOpen" class="lg:col-span-7 min-w-0">
         <VoucherDrawer
           v-model:open="drawerOpen"
           :voucher-id="selectedVoucherId"

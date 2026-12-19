@@ -16,7 +16,8 @@ body {
 @media screen {
   body {
     background: #eef1f5;
-    padding: 6mm 0;
+    padding: 6mm;
+    overflow-x: auto;
   }
 
   .voucher-sheet {
@@ -220,8 +221,8 @@ table.signature-table th {
 
 .reprint-watermark {
   position: absolute;
-  top: 2mm;
-  right: 2mm;
+  top: 5mm;
+  right: 8mm;
   padding: 0.8mm 2.5mm;
   border: 0.45mm solid #b91c1c;
   border-radius: 1mm;
@@ -287,6 +288,13 @@ table.signature-table th {
 .paper-a5-landscape .boss-signature-img {
   max-height: 9mm;
   max-width: 28mm;
+}
+
+.paper-a5-landscape .reprint-watermark {
+  top: 3mm;
+  right: 6mm;
+  font-size: 8pt;
+  padding: 0.6mm 2mm;
 }
 
 .paper-a5-landscape .print-footer {

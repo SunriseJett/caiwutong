@@ -345,7 +345,7 @@ describe('Task 9: Image compression, SignaturePad, VoucherCreateView, BossSignLi
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       const method = (init?.method ?? 'GET').toUpperCase();
-      if (url === '/api/auth/me') return jsonResponse({ user: hrUser });
+      if (url === '/api/auth/session') return jsonResponse({ authenticated: true, user: hrUser, canRefresh: true });
       if (url === '/api/settings') return jsonResponse(makeSettings());
       if (url.includes('type=payment') && url.includes('status=paid')) {
         return jsonResponse({ items: [paidLoan], total: 1, statusCounts: {} });
@@ -472,7 +472,7 @@ describe('Task 9: Image compression, SignaturePad, VoucherCreateView, BossSignLi
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       const method = (init?.method ?? 'GET').toUpperCase();
-      if (url === '/api/auth/me') return jsonResponse({ user: hrUser });
+      if (url === '/api/auth/session') return jsonResponse({ authenticated: true, user: hrUser, canRefresh: true });
       if (url === '/api/settings') return jsonResponse(makeSettings());
       if (url.includes('type=payment')) return jsonResponse({ items: [], total: 0, statusCounts: {} });
       if (url.startsWith('/api/vouchers?mine=true')) return jsonResponse({ items: [], total: 0, statusCounts: {} });
@@ -597,7 +597,7 @@ describe('Task 9: Image compression, SignaturePad, VoucherCreateView, BossSignLi
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       const method = (init?.method ?? 'GET').toUpperCase();
-      if (url === '/api/auth/me') return jsonResponse({ user: bossUser });
+      if (url === '/api/auth/session') return jsonResponse({ authenticated: true, user: bossUser, canRefresh: true });
       if (url === '/api/settings') return jsonResponse(makeSettings());
       if (url.startsWith('/api/vouchers?status=pending_boss')) {
         return jsonResponse({
@@ -717,7 +717,7 @@ describe('Task 9: Image compression, SignaturePad, VoucherCreateView, BossSignLi
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       const method = (init?.method ?? 'GET').toUpperCase();
-      if (url === '/api/auth/me') return jsonResponse({ user: adminUser });
+      if (url === '/api/auth/session') return jsonResponse({ authenticated: true, user: adminUser, canRefresh: true });
       if (url === '/api/settings' && method === 'GET') return jsonResponse(makeSettings());
       if (url === '/api/settings' && method === 'PUT') {
         const body = JSON.parse(String(init?.body || '{}'));
@@ -798,5 +798,86 @@ describe('Task 9: Image compression, SignaturePad, VoucherCreateView, BossSignLi
     await wrapper.find('[data-testid="upload-verify-btn"]').trigger('click');
     await flushPromises();
     expect(wrapper.text()).toContain('/WW_verify_abc123.txt');
+  });
+
+  it('VoucherCreateView binds travelReason, travelRemark, and paymentRemark fields into submitted formData', async () => {
+    const hrUser = makeUser({ id: 'u-hr', username: 'hr', realName: '张敏', roles: ['hr'] });
+    const submittedPayloads: Array<Record<string, unknown>> = [];
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url === '/api/auth/session') return jsonResponse({ authenticated: true, user: hrUser, canRefresh: true });
+      if (url === '/api/settings') return jsonResponse(makeSettings());
+      if (url.includes('type=payment') && url.includes('status=paid')) {
+        return jsonResponse({ items: [], total: 0, statusCounts: {} });
+      }
+      if (url.startsWith('/api/vouchers?mine=true')) {
+        return jsonResponse({ items: [], total: 0, statusCounts: {} });
+      }
+      if (url === '/api/vouchers' && method === 'POST') {
+        const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+        submittedPayloads.push(body);
+        return jsonResponse(
+          {
+            voucher: makeVoucher({
+              id: `v-new-${submittedPayloads.length}`,
+              voucherNo: `CL-20261219-00${submittedPayloads.length}`,
+              type: body.type as VoucherDTO['type'],
+              status: 'draft',
+              version: 1,
+            }),
+          },
+          201,
+        );
+      }
+      return jsonResponse({});
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const auth = useAuthStore();
+    await auth.initAuth();
+
+    const router = createAppRouter(createMemoryHistory());
+    await router.push('/vouchers/new');
+    await router.isReady();
+
+    const wrapper = mount(VoucherCreateView, {
+      global: { plugins: [router] },
+    });
+    await flushPromises();
+
+    // Travel voucher fields
+    await wrapper.get('[data-testid="type-tab-travel"]').trigger('click');
+    await wrapper.get('[data-testid="field-title"]').setValue('杭州项目拜访');
+    await wrapper.get('[data-testid="field-travel-reason"]').setValue('年度续约现场谈判');
+    await wrapper.get('[data-testid="field-travel-remark"]').setValue('含往返高铁退改签凭据');
+    await wrapper.get('[data-testid="item-desc-0"]').setValue('高铁往返');
+    await wrapper.get('[data-testid="item-amount-0"]').setValue('520.00');
+    await wrapper.get('[data-testid="save-draft-btn"]').trigger('click');
+    await flushPromises();
+
+    expect(submittedPayloads[0]?.formData).toMatchObject({
+      reason: '年度续约现场谈判',
+      remark: '含往返高铁退改签凭据',
+    });
+
+    // Reset to blank payment voucher
+    const cancelEditBtn = wrapper.findAll('button').find((b) => b.text().includes('取消编辑'));
+    if (cancelEditBtn) {
+      await cancelEditBtn.trigger('click');
+    }
+    await wrapper.get('[data-testid="type-tab-payment"]').trigger('click');
+    await wrapper.get('[data-testid="field-title"]').setValue('季度宽带续费');
+    await wrapper.get('[data-testid="field-payment-type"]').setValue('对公付款');
+    await wrapper.get('[data-testid="field-payment-remark"]').setValue('对公专票随单寄送');
+    await wrapper.get('[data-testid="item-desc-0"]').setValue('宽带服务费');
+    await wrapper.get('[data-testid="item-amount-0"]').setValue('1200.00');
+    await wrapper.get('[data-testid="save-draft-btn"]').trigger('click');
+    await flushPromises();
+
+    expect(submittedPayloads[1]?.formData).toMatchObject({
+      remark: '对公专票随单寄送',
+    });
   });
 });

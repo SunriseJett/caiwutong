@@ -199,8 +199,8 @@ describe('router auth guard and push deep-link flow', () => {
     const boss = makeUser({ roles: ['boss'] });
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
-      if (url === '/api/auth/me') {
-        return jsonResponse({ user: boss }, 200);
+      if (url === '/api/auth/session') {
+        return jsonResponse({ authenticated: true, user: boss, canRefresh: true }, 200);
       }
       if (url === '/api/settings') {
         return jsonResponse({ companyName: '示例科技有限公司', demoMode: true }, 200);
@@ -220,8 +220,8 @@ describe('router auth guard and push deep-link flow', () => {
     const boss = makeUser({ roles: ['boss'] });
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
-      if (url === '/api/auth/me') {
-        return jsonResponse({ error: 'UNAUTHORIZED', message: 'not logged in' }, 401);
+      if (url === '/api/auth/session') {
+        return jsonResponse({ authenticated: false, user: null, canRefresh: false }, 200);
       }
       if (url === '/api/auth/refresh') {
         return jsonResponse({ error: 'UNAUTHORIZED', message: 'no refresh cookie' }, 401);
@@ -259,8 +259,8 @@ describe('router auth guard and push deep-link flow', () => {
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => {
         const url = String(input);
-        if (url === '/api/auth/me') {
-          return jsonResponse({ user: finance }, 200);
+        if (url === '/api/auth/session') {
+          return jsonResponse({ authenticated: true, user: finance, canRefresh: true }, 200);
         }
         if (url === '/api/settings') {
           return jsonResponse({ companyName: '示例科技有限公司', demoMode: true }, 200);
@@ -280,8 +280,8 @@ describe('router auth guard and push deep-link flow', () => {
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => {
         const url = String(input);
-        if (url === '/api/auth/me') {
-          return jsonResponse({ user: boss }, 200);
+        if (url === '/api/auth/session') {
+          return jsonResponse({ authenticated: true, user: boss, canRefresh: true }, 200);
         }
         if (url === '/api/settings') {
           return jsonResponse({ companyName: '示例科技有限公司', demoMode: true }, 200);
@@ -339,8 +339,8 @@ describe('qrcode-svg and UI shell components', () => {
         if (url === '/api/health') {
           return jsonResponse({ ok: true, demoMode: true }, 200);
         }
-        if (url === '/api/auth/me') {
-          return jsonResponse({ error: 'UNAUTHORIZED' }, 401);
+        if (url === '/api/auth/session') {
+          return jsonResponse({ authenticated: false, user: null, canRefresh: false }, 200);
         }
         if (url === '/api/auth/refresh') {
           return jsonResponse({ error: 'UNAUTHORIZED' }, 401);
@@ -437,8 +437,8 @@ describe('qrcode-svg and UI shell components', () => {
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => {
         const url = String(input);
-        if (url === '/api/auth/me') {
-          return jsonResponse({ user: boss }, 200);
+        if (url === '/api/auth/session') {
+          return jsonResponse({ authenticated: true, user: boss, canRefresh: true }, 200);
         }
         if (url === '/api/settings') {
           return jsonResponse({ companyName: '测试科技', demoMode: true }, 200);
@@ -546,8 +546,8 @@ describe('qrcode-svg and UI shell components', () => {
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => {
         const url = String(input);
-        if (url === '/api/auth/me') {
-          return jsonResponse({ user: boss }, 200);
+        if (url === '/api/auth/session') {
+          return jsonResponse({ authenticated: true, user: boss, canRefresh: true }, 200);
         }
         if (url === '/api/settings') {
           return jsonResponse({ companyName: '示例科技有限公司', demoMode: true }, 200);
@@ -657,8 +657,8 @@ describe('qrcode-svg and UI shell components', () => {
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => {
         const url = String(input);
-        if (url === '/api/auth/me') {
-          return jsonResponse({ user: boss }, 200);
+        if (url === '/api/auth/session') {
+          return jsonResponse({ authenticated: true, user: boss, canRefresh: true }, 200);
         }
         if (url === '/api/settings') {
           return jsonResponse({ companyName: '示例科技有限公司', demoMode: false }, 200);
@@ -721,5 +721,50 @@ describe('qrcode-svg and UI shell components', () => {
     expect(router.currentRoute.value.path).toBe('/login');
     expect(router.currentRoute.value.query.redirect).toBe('/vouchers/v-99?from=push');
     wrapper.unmount();
+  });
+
+  it('initAuth uses /api/auth/session cleanly without calling /api/auth/refresh when unauthenticated, and refreshes once when canRefresh is true', async () => {
+    const calls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        calls.push(url);
+        if (url === '/api/auth/session') {
+          return jsonResponse({ authenticated: false, user: null, canRefresh: false }, 200);
+        }
+        return jsonResponse({}, 404);
+      }),
+    );
+
+    const store = useAuthStore();
+    expect(await store.initAuth()).toBeNull();
+    expect(calls).toEqual(['/api/auth/session']);
+
+    // canRefresh: true -> silently refreshes once and loads settings
+    resetAuthStoreForTest();
+    const refreshCalls: string[] = [];
+    const boss = makeUser({ roles: ['boss'] });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        refreshCalls.push(url);
+        if (url === '/api/auth/session') {
+          return jsonResponse({ authenticated: false, user: null, canRefresh: true }, 200);
+        }
+        if (url === '/api/auth/refresh') {
+          return jsonResponse({ user: boss }, 200);
+        }
+        if (url === '/api/settings') {
+          return jsonResponse({ companyName: '示例科技', demoMode: true }, 200);
+        }
+        return jsonResponse({}, 404);
+      }),
+    );
+
+    const refreshedUser = await useAuthStore().initAuth();
+    expect(refreshedUser?.username).toBe('boss');
+    expect(refreshCalls).toEqual(['/api/auth/session', '/api/auth/refresh', '/api/settings']);
   });
 });

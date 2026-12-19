@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import type { PaperSize, VoucherDTO } from '@caiwutong/shared';
 import { ApiError, apiFetch, apiFetchRaw } from '../lib/api';
 import { extractDownloadFilename, triggerBlobDownload } from '../lib/voucher-format';
@@ -22,8 +22,13 @@ const emit = defineEmits<{
   printed: [printCount: number];
 }>();
 
+const IFRAME_BASE_WIDTH = 860;
+
 const dialogRef = ref<HTMLDialogElement | null>(null);
+const stageRef = ref<HTMLDivElement | null>(null);
 const iframeRef = ref<HTMLIFrameElement | null>(null);
+const stageWidth = ref(0);
+const stageHeight = ref(0);
 const paperSize = ref<PaperSize>(props.defaultPaperSize);
 const showReprintWatermark = ref(false);
 const previewHtml = ref('');
@@ -31,6 +36,37 @@ const loadingPreview = ref(false);
 const exporting = ref(false);
 const errorMsg = ref('');
 let previewSeq = 0;
+let stageObserver: ResizeObserver | null = null;
+
+const previewScale = computed(() => {
+  if (stageWidth.value <= 0 || stageWidth.value >= IFRAME_BASE_WIDTH) {
+    return 1;
+  }
+  return Math.max(0.35, stageWidth.value / IFRAME_BASE_WIDTH);
+});
+
+const scaledWrapperStyle = computed(() => ({
+  width: `${Math.round(IFRAME_BASE_WIDTH * previewScale.value)}px`,
+  height: '100%',
+  overflow: 'hidden',
+  position: 'relative' as const,
+  margin: '0 auto',
+}));
+
+const scaledIframeStyle = computed(() => ({
+  width: `${IFRAME_BASE_WIDTH}px`,
+  height: `${Math.max(420, Math.round((stageHeight.value || 520) / previewScale.value))}px`,
+  transform: `scale(${previewScale.value})`,
+  transformOrigin: 'top left',
+}));
+
+function measureStage(): void {
+  const el = stageRef.value;
+  if (!el) return;
+  const rect = el.getBoundingClientRect();
+  stageWidth.value = rect.width || el.clientWidth;
+  stageHeight.value = rect.height || el.clientHeight;
+}
 
 let pointerPressedOutside = false;
 let removeFallbackListeners: (() => void) | null = null;
@@ -129,6 +165,7 @@ watch(
       syncDialogOpenState(true);
       void fetchPreview();
       await nextTick();
+      measureStage();
       suppressParamWatch = false;
     } else {
       loadingPreview.value = false;
@@ -153,9 +190,18 @@ onMounted(() => {
       syncDialogOpenState(true);
     }
   }
+  if (stageRef.value) {
+    measureStage();
+    if (typeof ResizeObserver !== 'undefined') {
+      stageObserver = new ResizeObserver(() => measureStage());
+      stageObserver.observe(stageRef.value);
+    }
+  }
 });
 
 onUnmounted(() => {
+  stageObserver?.disconnect();
+  stageObserver = null;
   removeFallbackListeners?.();
 });
 
@@ -228,7 +274,7 @@ function handleDirectPrint(): void {
     ref="dialogRef"
     closedby="any"
     aria-labelledby="print-preview-dialog-title"
-    class="p-0 rounded border border-surface-border bg-white text-slate-800 w-[min(96vw,980px)] h-[min(92dvh,860px)] max-w-none max-h-none backdrop:bg-slate-900/50"
+    class="p-0 m-auto rounded border border-surface-border bg-white text-slate-800 w-[min(96vw,1060px)] h-[min(92dvh,880px)] max-w-none max-h-none backdrop:bg-slate-900/50"
     @close="handleNativeClose"
   >
     <div class="h-full flex flex-col">
@@ -315,21 +361,37 @@ function handleDirectPrint(): void {
         {{ errorMsg }}
       </div>
 
-      <div class="flex-1 min-h-0 p-4 bg-slate-100 overflow-hidden flex flex-col">
-        <div
-          v-if="loadingPreview"
-          class="flex-1 flex items-center justify-center text-xs text-slate-500 bg-white border border-surface-border rounded"
-        >
-          正在渲染 1:1 纸张预览...
+      <div class="flex-1 min-h-0 p-3 sm:p-4 bg-slate-100 overflow-hidden flex flex-col">
+        <div ref="stageRef" class="flex-1 min-h-0 w-full flex flex-col">
+          <div
+            v-if="loadingPreview"
+            class="flex-1 flex items-center justify-center text-xs text-slate-500 bg-white border border-surface-border rounded"
+          >
+            正在渲染 1:1 纸张预览...
+          </div>
+          <div
+            v-else-if="previewScale < 1"
+            :style="scaledWrapperStyle"
+            class="bg-white border border-surface-border rounded shadow-sm"
+          >
+            <iframe
+              ref="iframeRef"
+              :srcdoc="previewHtml"
+              title="报销单 1:1 打印预览"
+              sandbox="allow-same-origin allow-modals"
+              :style="scaledIframeStyle"
+              class="block border-0 bg-white"
+            />
+          </div>
+          <iframe
+            v-else
+            ref="iframeRef"
+            :srcdoc="previewHtml"
+            title="报销单 1:1 打印预览"
+            sandbox="allow-same-origin allow-modals"
+            class="flex-1 w-full h-full bg-white border border-surface-border rounded shadow-sm"
+          />
         </div>
-        <iframe
-          v-else
-          ref="iframeRef"
-          :srcdoc="previewHtml"
-          title="报销单 1:1 打印预览"
-          sandbox="allow-same-origin allow-modals"
-          class="flex-1 w-full bg-white border border-surface-border rounded shadow-sm"
-        />
       </div>
 
       <footer class="px-4 py-3 border-t border-surface-border bg-white flex flex-wrap items-center justify-between gap-2">

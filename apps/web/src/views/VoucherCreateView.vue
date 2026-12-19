@@ -640,6 +640,8 @@ watch(
   (editParam) => {
     if (typeof editParam === 'string' && editParam.trim()) {
       void loadVoucherForEdit(editParam.trim());
+    } else if (editingId.value) {
+      resetForm();
     }
   },
   { immediate: true },
@@ -852,6 +854,26 @@ onUnmounted(() => {
               class="field-input w-full px-3 py-2 text-sm border border-surface-border rounded-sm bg-white tabular-nums"
             />
           </label>
+          <label class="sm:col-span-2 block space-y-1">
+            <span class="block text-xs font-medium text-slate-700">出差事由说明</span>
+            <input
+              v-model="travelReason"
+              type="text"
+              data-testid="field-travel-reason"
+              placeholder="选填，默认同步事由摘要"
+              class="field-input w-full px-3 py-2 text-sm border border-surface-border rounded-sm bg-white"
+            />
+          </label>
+          <label class="block space-y-1">
+            <span class="block text-xs font-medium text-slate-700">差旅备注</span>
+            <input
+              v-model="travelRemark"
+              type="text"
+              data-testid="field-travel-remark"
+              placeholder="选填补充说明"
+              class="field-input w-full px-3 py-2 text-sm border border-surface-border rounded-sm bg-white"
+            />
+          </label>
         </template>
 
         <!-- Payment specific -->
@@ -912,6 +934,16 @@ onUnmounted(() => {
               type="text"
               placeholder="选填"
               class="field-input w-full px-3 py-2 text-sm border border-surface-border rounded-sm bg-white font-mono"
+            />
+          </label>
+          <label class="sm:col-span-2 block space-y-1">
+            <span class="block text-xs font-medium text-slate-700">付款备注</span>
+            <input
+              v-model="paymentRemark"
+              type="text"
+              data-testid="field-payment-remark"
+              placeholder="选填补充说明"
+              class="field-input w-full px-3 py-2 text-sm border border-surface-border rounded-sm bg-white"
             />
           </label>
         </template>

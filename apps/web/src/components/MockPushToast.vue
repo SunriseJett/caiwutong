@@ -87,6 +87,13 @@ function stopPolling(): void {
   }
 }
 
+watch(
+  () => auth.user.value?.id,
+  () => {
+    seenIds.clear();
+  },
+);
+
 watch(demoEnabled, (enabled) => {
   if (enabled) {
     startPolling();
@@ -112,13 +119,13 @@ onUnmounted(() => {
   <aside
     v-if="demoEnabled && items.length > 0"
     aria-label="模拟微信推送通知"
-    class="fixed z-40 top-14 inset-x-3 md:top-auto md:inset-x-auto md:bottom-4 md:right-4 md:w-[340px]"
+    class="fixed z-40 top-14 inset-x-3 sm:left-auto sm:right-4 sm:w-[340px] pointer-events-none"
   >
     <div
       v-if="open && latestItem"
       role="status"
       aria-live="polite"
-      class="bg-white border border-surface-border rounded shadow-sm p-3 text-xs text-slate-800"
+      class="pointer-events-auto bg-white border border-surface-border rounded shadow-sm p-3 text-xs text-slate-800"
     >
       <div class="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
         <div class="flex items-center gap-1.5 min-w-0">
@@ -185,6 +192,7 @@ onUnmounted(() => {
         <RouterLink
           :to="latestItem.urlPath"
           class="inline-flex items-center justify-center px-3 py-1 text-xs font-medium text-white bg-brand hover:bg-brand-hover rounded-sm"
+          @click="open = false"
         >
           直达单据
         </RouterLink>
@@ -194,7 +202,7 @@ onUnmounted(() => {
     <div v-else class="flex justify-end">
       <button
         type="button"
-        class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white text-brand border border-surface-border rounded-sm shadow-sm hover:bg-brand-light"
+        class="pointer-events-auto inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-[34px] px-3 py-1.5 text-xs font-medium bg-white text-brand border border-surface-border rounded-sm shadow-sm hover:bg-brand-light"
         @click="open = true"
       >
         <span>模拟推送</span>

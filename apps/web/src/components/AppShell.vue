@@ -144,7 +144,7 @@ onMounted(() => {
     <header
       class="sticky top-0 z-30 bg-brand text-white border-b border-slate-800/30 safe-top-bar"
     >
-      <div class="max-w-7xl mx-auto px-3 md:px-5 h-12 flex items-center justify-between gap-3">
+      <div class="max-w-7xl mx-auto px-3 md:px-5 min-h-12 py-1 flex items-center justify-between gap-3">
         <div class="flex items-center gap-4 min-w-0">
           <RouterLink
             to="/"
@@ -189,26 +189,27 @@ onMounted(() => {
             Android 客户端 v{{ auth.apkUpdate.value?.version }}
           </button>
 
-          <label v-if="showDemoSwitch" for="demo-role-select" class="visually-hidden">
-            切换演示角色
-          </label>
-          <select
-            v-if="showDemoSwitch"
-            id="demo-role-select"
-            :value="auth.user.value?.username"
-            :disabled="switching"
-            class="hidden sm:block bg-white/10 text-white text-xs border border-white/25 rounded-sm px-2 py-1"
-            @change="handleSwitchDemo"
-          >
-            <option
-              v-for="demo in DEMO_SWITCH_USERS"
-              :key="demo.username"
-              :value="demo.username"
-              class="text-slate-900 bg-white"
+          <div v-if="showDemoSwitch" class="hidden sm:inline-flex relative items-center shrink-0">
+            <label for="demo-role-select" class="visually-hidden">
+              切换演示角色
+            </label>
+            <select
+              id="demo-role-select"
+              :value="auth.user.value?.username"
+              :disabled="switching"
+              class="bg-white/10 hover:bg-white/15 text-white text-xs border border-white/25 rounded-sm px-2.5 py-1 min-h-[30px] leading-normal whitespace-nowrap cursor-pointer disabled:opacity-60"
+              @change="handleSwitchDemo"
             >
-              {{ demo.label }}
-            </option>
-          </select>
+              <option
+                v-for="demo in DEMO_SWITCH_USERS"
+                :key="demo.username"
+                :value="demo.username"
+                class="text-slate-900 bg-white"
+              >
+                {{ demo.label }}
+              </option>
+            </select>
+          </div>
 
           <div class="text-xs text-slate-100 flex items-center gap-1.5">
             <span class="font-medium">{{ auth.user.value?.realName }}</span>
@@ -222,7 +223,7 @@ onMounted(() => {
 
           <button
             type="button"
-            class="px-2 py-1 text-xs text-slate-100 hover:text-white hover:bg-white/15 border border-white/20 rounded-sm"
+            class="min-h-[44px] sm:min-h-[30px] px-3 sm:px-2.5 py-1 text-xs text-slate-100 hover:text-white hover:bg-white/15 border border-white/20 rounded-sm whitespace-nowrap shrink-0"
             @click="handleLogout"
           >
             退出

@@ -13,6 +13,7 @@ import { DEMO_SEED_ACCOUNTS } from '../db/seed.js';
 import {
   ChromiumPool,
   escapeHtml,
+  formatShortTimestamp,
   generateVoucherPdfBuffer,
   mergeVoucherWithAttachmentsPdf,
   renderVoucherHtml,
@@ -308,6 +309,52 @@ describe('1:1 mm Print Engine, Security, ChromiumPool & pdf-lib Attachment Merge
     expect(paymentHtmlA4).toContain('755901234567890');
     const paymentDetailRows = paymentHtmlA4.match(/<tr class="detail-row[^"]*">/g) ?? [];
     expect(paymentDetailRows.length).toBeGreaterThanOrEqual(5);
+
+    // Column widths widened so CJK labels never collide with cell borders
+    for (const rendered of [expenseHtmlA4, travelHtmlA5, paymentHtmlA4]) {
+      expect(rendered).toContain('width: 20mm');
+      expect(rendered).toContain('width: 24mm');
+    }
+
+    // Actual uploaded attachments count wins over stale formData.attachmentCount
+    expect(expenseHtmlA4).toContain('附单据：<strong class="mono">0</strong> 张');
+    const twoAttVoucher = makeSampleVoucher({
+      attachments: [
+        {
+          id: 'att-1',
+          voucherId: 'voucher-print-1',
+          kind: 'invoice',
+          originalName: 'a.png',
+          mimeType: 'image/png',
+          fileSize: 100,
+          fileHash: 'h1',
+          hasThumb: false,
+          uploadedBy: 'demo-user-hr',
+          createdAt: '2026-12-18T16:20:00.000Z',
+        },
+        {
+          id: 'att-2',
+          voucherId: 'voucher-print-1',
+          kind: 'invoice',
+          originalName: 'b.png',
+          mimeType: 'image/png',
+          fileSize: 100,
+          fileHash: 'h2',
+          hasThumb: false,
+          uploadedBy: 'demo-user-hr',
+          createdAt: '2026-12-18T16:20:00.000Z',
+        },
+      ],
+    });
+    const twoAttHtml = await renderVoucherHtml(twoAttVoucher, DEFAULT_SETTINGS, {
+      paperSize: 'A4_PORTRAIT',
+      showReprintWatermark: false,
+      dataDir,
+    });
+    expect(twoAttHtml).toContain('附单据：<strong class="mono">2</strong> 张');
+
+    // Local Beijing timezone (+08:00) formatting instead of raw UTC slice
+    expect(formatShortTimestamp('2026-12-18T16:20:00.000Z')).toBe('2026-12-19 00:20');
 
     // 4. Hot-override via ${dataDir}/templates/expense.html
     const overrideDir = path.join(dataDir, 'templates');
