@@ -4,6 +4,8 @@ import {
   markPaidSchema,
   reviewActionSchema,
   updateVoucherSchema,
+  validateDateRange,
+  validateHistoricalDate,
   voucherTypeSchema,
 } from '@caiwutong/shared';
 import type { FastifyInstance, FastifyReply } from 'fastify';
@@ -21,26 +23,56 @@ const voucherStatusSchema = z.enum([
   'voided',
 ]);
 
-const dateOptSchema = z
-  .string()
-  .trim()
-  .regex(/^\d{4}-\d{2}-\d{2}$/, '日期格式需为 YYYY-MM-DD')
-  .optional();
+function createOptionalHistoricalDateSchema(label: string) {
+  return z
+    .string()
+    .trim()
+    .superRefine((val, ctx) => {
+      const err = validateHistoricalDate(val, label);
+      if (err) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: err,
+        });
+      }
+    })
+    .optional();
+}
 
-const listQuerySchema = z.object({
-  status: z.preprocess((v) => (v === '' ? undefined : v), voucherStatusSchema.optional()),
-  type: z.preprocess((v) => (v === '' ? undefined : v), voucherTypeSchema.optional()),
-  q: z.string().trim().max(120).optional(),
-  fromDate: z.preprocess((v) => (v === '' ? undefined : v), dateOptSchema),
-  toDate: z.preprocess((v) => (v === '' ? undefined : v), dateOptSchema),
-  mine: z
-    .preprocess((v) => {
-      if (v === 'true' || v === '1' || v === true) return true;
-      if (v === 'false' || v === '0' || v === false || v === '' || v === undefined) return false;
-      return v;
-    }, z.boolean())
-    .optional(),
-});
+const listQuerySchema = z
+  .object({
+    status: z.preprocess((v) => (v === '' ? undefined : v), voucherStatusSchema.optional()),
+    type: z.preprocess((v) => (v === '' ? undefined : v), voucherTypeSchema.optional()),
+    q: z.string().trim().max(120).optional(),
+    fromDate: z.preprocess(
+      (v) => (v === '' ? undefined : v),
+      createOptionalHistoricalDateSchema('发生日期起'),
+    ),
+    toDate: z.preprocess(
+      (v) => (v === '' ? undefined : v),
+      createOptionalHistoricalDateSchema('发生日期止'),
+    ),
+    mine: z
+      .preprocess((v) => {
+        if (v === 'true' || v === '1' || v === true) return true;
+        if (v === 'false' || v === '0' || v === false || v === '' || v === undefined) return false;
+        return v;
+      }, z.boolean())
+      .optional(),
+  })
+  .superRefine((data, ctx) => {
+    const rangeErr = validateDateRange(data.fromDate, data.toDate, {
+      from: '发生日期起',
+      to: '发生日期止',
+    });
+    if (rangeErr) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['toDate'],
+        message: rangeErr,
+      });
+    }
+  });
 
 const optionalVersionCommentSchema = z
   .object({

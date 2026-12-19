@@ -1,6 +1,16 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
-import type { VoucherDTO, VoucherStatus, VoucherType } from '@caiwutong/shared';
+import { computed, onMounted, onUnmounted, ref } from 'vue';
+import {
+  FIELD_MAX_LENGTH,
+  MIN_ALLOWED_DATE,
+  getTodayDateString,
+  isValidCalendarDate,
+  validateDateRange,
+  validateHistoricalDate,
+  type VoucherDTO,
+  type VoucherStatus,
+  type VoucherType,
+} from '@caiwutong/shared';
 import { ApiError, apiFetch, apiFetchRaw } from '../lib/api';
 import {
   VOUCHER_STATUS_BADGE_CLASS,
@@ -20,6 +30,70 @@ const filterType = ref<VoucherType | ''>('');
 const filterQuery = ref('');
 const fromDate = ref('');
 const toDate = ref('');
+const fromDateInputRef = ref<HTMLInputElement | null>(null);
+const toDateInputRef = ref<HTMLInputElement | null>(null);
+const minDate = MIN_ALLOWED_DATE;
+const todayDate = ref(getTodayDateString());
+
+const fromDateMax = computed(() =>
+  isValidCalendarDate(toDate.value) && toDate.value <= todayDate.value
+    ? toDate.value
+    : todayDate.value,
+);
+const toDateMin = computed(() =>
+  isValidCalendarDate(fromDate.value) && fromDate.value >= MIN_ALLOWED_DATE
+    ? fromDate.value
+    : MIN_ALLOWED_DATE,
+);
+
+function refreshTodayDate(): void {
+  todayDate.value = getTodayDateString();
+}
+
+function handleVisibilityChange(): void {
+  if (document.visibilityState === 'visible') {
+    refreshTodayDate();
+  }
+}
+
+function validateFilterDates(): boolean {
+  const today = getTodayDateString();
+  todayDate.value = today;
+
+  if (fromDateInputRef.value?.validity?.badInput) {
+    errorMsg.value = '发生日期起不是有效的年月日（需为 YYYY-MM-DD）';
+    return false;
+  }
+  if (toDateInputRef.value?.validity?.badInput) {
+    errorMsg.value = '发生日期止不是有效的年月日（需为 YYYY-MM-DD）';
+    return false;
+  }
+  const fromTrimmed = fromDate.value.trim();
+  const toTrimmed = toDate.value.trim();
+  if (fromTrimmed) {
+    const err = validateHistoricalDate(fromTrimmed, '发生日期起', today);
+    if (err) {
+      errorMsg.value = err;
+      return false;
+    }
+  }
+  if (toTrimmed) {
+    const err = validateHistoricalDate(toTrimmed, '发生日期止', today);
+    if (err) {
+      errorMsg.value = err;
+      return false;
+    }
+  }
+  const rangeErr = validateDateRange(fromTrimmed, toTrimmed, {
+    from: '发生日期起',
+    to: '发生日期止',
+  });
+  if (rangeErr) {
+    errorMsg.value = rangeErr;
+    return false;
+  }
+  return true;
+}
 
 const items = ref<VoucherDTO[]>([]);
 const loading = ref(false);
@@ -38,7 +112,15 @@ const selectedVoucher = computed(
   () => items.value.find((v) => v.id === selectedVoucherId.value) ?? null,
 );
 
-async function fetchLedger(): Promise<void> {
+function closeDrawerSelection(): void {
+  drawerOpen.value = false;
+  selectedVoucherId.value = null;
+}
+
+async function fetchLedger(options: { preserveDrawer?: boolean } = {}): Promise<void> {
+  if (!validateFilterDates()) {
+    return;
+  }
   const seq = ++fetchSeq;
   loading.value = true;
   errorMsg.value = '';
@@ -53,6 +135,13 @@ async function fetchLedger(): Promise<void> {
     const res = await apiFetch<VoucherListResponse>(`/api/vouchers?${qs}`);
     if (seq !== fetchSeq) return;
     items.value = res.items;
+    if (
+      !options.preserveDrawer &&
+      selectedVoucherId.value &&
+      !res.items.some((v) => v.id === selectedVoucherId.value)
+    ) {
+      closeDrawerSelection();
+    }
   } catch (err) {
     if (seq !== fetchSeq) return;
     errorMsg.value =
@@ -79,6 +168,9 @@ function resetFilters(): void {
 
 async function exportCsv(): Promise<void> {
   if (exporting.value) return;
+  if (!validateFilterDates()) {
+    return;
+  }
   exporting.value = true;
   errorMsg.value = '';
   try {
@@ -119,11 +211,18 @@ function handleDrawerUpdated(updated: VoucherDTO): void {
   if (idx >= 0) {
     items.value[idx] = updated;
   }
-  void fetchLedger();
+  void fetchLedger({ preserveDrawer: true });
 }
 
 onMounted(() => {
+  window.addEventListener('focus', refreshTodayDate);
+  document.addEventListener('visibilitychange', handleVisibilityChange);
   void fetchLedger();
+});
+
+onUnmounted(() => {
+  window.removeEventListener('focus', refreshTodayDate);
+  document.removeEventListener('visibilitychange', handleVisibilityChange);
 });
 </script>
 
@@ -152,8 +251,9 @@ onMounted(() => {
       </div>
 
       <form
+        novalidate
         class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2 items-end"
-        @submit.prevent="fetchLedger"
+        @submit.prevent="fetchLedger()"
       >
         <div class="lg:col-span-2">
           <label for="ledger-status" class="block text-[11px] text-slate-600 mb-1">单据状态</label>
@@ -187,12 +287,13 @@ onMounted(() => {
           </select>
         </div>
 
-        <div class="lg:col-span-3">
+        <div class="sm:col-span-2 lg:col-span-2">
           <label for="ledger-q" class="block text-[11px] text-slate-600 mb-1">关键字</label>
           <input
             id="ledger-q"
             v-model="filterQuery"
             type="search"
+            :maxlength="FIELD_MAX_LENGTH.searchQuery"
             placeholder="单号 / 事由 / 部门 / 申请人"
             class="w-full px-2.5 py-1.5 text-xs bg-white border border-surface-border rounded-sm"
           />
@@ -202,8 +303,11 @@ onMounted(() => {
           <label for="ledger-from" class="block text-[11px] text-slate-600 mb-1">发生日期起</label>
           <input
             id="ledger-from"
+            ref="fromDateInputRef"
             v-model="fromDate"
             type="date"
+            :min="minDate"
+            :max="fromDateMax"
             class="w-full px-2.5 py-1.5 text-xs bg-white border border-surface-border rounded-sm tabular-nums"
           />
         </div>
@@ -212,22 +316,25 @@ onMounted(() => {
           <label for="ledger-to" class="block text-[11px] text-slate-600 mb-1">发生日期止</label>
           <input
             id="ledger-to"
+            ref="toDateInputRef"
             v-model="toDate"
             type="date"
+            :min="toDateMin"
+            :max="todayDate"
             class="w-full px-2.5 py-1.5 text-xs bg-white border border-surface-border rounded-sm tabular-nums"
           />
         </div>
 
-        <div class="lg:col-span-1 flex items-center gap-1.5">
+        <div class="sm:col-span-2 lg:col-span-2 flex items-center justify-center gap-2 pt-1 lg:pt-0">
           <button
             type="submit"
-            class="flex-1 px-2.5 py-1.5 text-xs font-medium text-white bg-brand hover:bg-brand-hover rounded-sm"
+            class="px-3 py-1.5 text-xs font-medium whitespace-nowrap text-white bg-brand border border-brand hover:bg-brand-hover hover:border-brand-hover rounded-sm"
           >
             查询
           </button>
           <button
             type="button"
-            class="px-2 py-1.5 text-xs text-slate-600 bg-white border border-surface-border rounded-sm hover:bg-slate-50"
+            class="px-3 py-1.5 text-xs font-medium whitespace-nowrap text-slate-600 bg-white border border-surface-border rounded-sm hover:bg-slate-50"
             @click="resetFilters"
           >
             重置

@@ -1,18 +1,18 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  MAX_VERIFY_FILE_BYTES,
+  VERIFY_FILENAME_REGEX,
   type NotificationChannel,
   type PaperSize,
   type SystemSettingsDTO,
   updateSettingsSchema,
+  validateHttpUrl,
 } from '@caiwutong/shared';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { systemSettings } from '../db/schema.js';
 import { authenticate, requireRole } from '../plugins/auth.js';
-
-const VERIFY_FILENAME_REGEX = /^WW_verify_[A-Za-z0-9_-]+\.txt$/;
-const MAX_VERIFY_FILE_BYTES = 64 * 1024;
 
 const verifyFileJsonSchema = z.object({
   filename: z.string().trim().min(1, '校验文件名不能为空').max(128),
@@ -176,6 +176,49 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
       }
 
       const data = parsed.data;
+      const existingMap = loadSettingsMap(app);
+      const effectiveChannel =
+        data.notifyChannel ?? existingMap.get('notifyChannel') ?? 'mock';
+      const effectiveCorpId = (
+        data.wecomCorpId !== undefined ? data.wecomCorpId : (existingMap.get('wecomCorpId') ?? '')
+      ).trim();
+      const effectiveAgentId = (
+        data.wecomAgentId !== undefined
+          ? data.wecomAgentId
+          : (existingMap.get('wecomAgentId') ?? '')
+      ).trim();
+      const effectiveSecret = (
+        data.wecomSecret !== undefined ? data.wecomSecret : (existingMap.get('wecomSecret') ?? '')
+      ).trim();
+      const effectiveWebhookUrl = (
+        data.wecomWebhookUrl !== undefined
+          ? data.wecomWebhookUrl
+          : (existingMap.get('wecomWebhookUrl') ?? '')
+      ).trim();
+
+      if (effectiveChannel === 'wecom') {
+        if (!effectiveCorpId || !effectiveAgentId || !effectiveSecret) {
+          return reply.code(400).send({
+            error: 'VALIDATION_ERROR',
+            message: '启用企业微信应用消息时，CorpID、AgentId 和 Secret 均不能为空',
+          });
+        }
+      } else if (effectiveChannel === 'webhook') {
+        if (!effectiveWebhookUrl) {
+          return reply.code(400).send({
+            error: 'VALIDATION_ERROR',
+            message: '启用企业微信群机器人 Webhook 时，Webhook 地址不能为空',
+          });
+        }
+        const webhookErr = validateHttpUrl(effectiveWebhookUrl, 'Webhook 地址');
+        if (webhookErr) {
+          return reply.code(400).send({
+            error: 'VALIDATION_ERROR',
+            message: webhookErr,
+          });
+        }
+      }
+
       const nowIso = new Date().toISOString();
 
       app.appDb.sqlite.transaction(() => {

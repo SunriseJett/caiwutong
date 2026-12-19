@@ -56,11 +56,11 @@ describe('Voucher Lifecycle, Optimistic Locking, Anti-Self-Approval & Ledger Exp
 
     try {
       const hr = await loginAs(app, 'hr');
-      const occurredDate = '2026-12-20';
+      const occurredDate = '2026-12-10';
 
       // Direct unit check on generateVoucherNo
       const previewNo = generateVoucherNo(app.appDb, 'expense', occurredDate);
-      expect(previewNo).toBe('FY-20261220-001');
+      expect(previewNo).toBe('FY-20261210-001');
 
       const exp1 = await app.inject({
         method: 'POST',
@@ -84,7 +84,7 @@ describe('Voucher Lifecycle, Optimistic Locking, Anti-Self-Approval & Ledger Exp
       });
       expect(exp1.statusCode).toBe(201);
       const vExp1 = exp1.json<{ voucher: VoucherDTO }>().voucher;
-      expect(vExp1.voucherNo).toBe('FY-20261220-001');
+      expect(vExp1.voucherNo).toBe('FY-20261210-001');
       expect(vExp1.status).toBe('draft');
       expect(vExp1.totalAmountCents).toBe(12500);
       expect(vExp1.totalAmountUpper).toBe('壹佰贰拾伍元整');
@@ -112,7 +112,7 @@ describe('Voucher Lifecycle, Optimistic Locking, Anti-Self-Approval & Ledger Exp
       });
       expect(exp2.statusCode).toBe(201);
       const vExp2 = exp2.json<{ voucher: VoucherDTO }>().voucher;
-      expect(vExp2.voucherNo).toBe('FY-20261220-002');
+      expect(vExp2.voucherNo).toBe('FY-20261210-002');
       expect(vExp2.status).toBe('pending_finance');
       expect(vExp2.approvalLogs).toHaveLength(1);
       expect(vExp2.approvalLogs![0]!.action).toBe('submit');
@@ -143,7 +143,7 @@ describe('Voucher Lifecycle, Optimistic Locking, Anti-Self-Approval & Ledger Exp
       });
       expect(travelRes.statusCode).toBe(201);
       const vTravel = travelRes.json<{ voucher: VoucherDTO }>().voucher;
-      expect(vTravel.voucherNo).toBe('CL-20261220-001');
+      expect(vTravel.voucherNo).toBe('CL-20261210-001');
       expect(vTravel.formData['netPayableCents']).toBe(35000);
 
       // Payment loan without expectedRepayDate must fail validation
@@ -197,7 +197,7 @@ describe('Voucher Lifecycle, Optimistic Locking, Anti-Self-Approval & Ledger Exp
         },
       });
       expect(paymentRes.statusCode).toBe(201);
-      expect(paymentRes.json<{ voucher: VoucherDTO }>().voucher.voucherNo).toBe('FK-20261220-001');
+      expect(paymentRes.json<{ voucher: VoucherDTO }>().voucher.voucherNo).toBe('FK-20261210-001');
     } finally {
       await app.close();
     }
@@ -220,13 +220,13 @@ describe('Voucher Lifecycle, Optimistic Locking, Anti-Self-Approval & Ledger Exp
           type: 'expense',
           department: '市场部',
           title: '并发签批测试单',
-          occurredDate: '2026-12-21',
+          occurredDate: '2026-12-11',
           submitImmediately: true,
           items: [
             {
               category: '印刷费',
               description: '宣传册印刷',
-              itemDate: '2026-12-21',
+              itemDate: '2026-12-11',
               amountCents: 88000,
             },
           ],
@@ -306,6 +306,142 @@ describe('Voucher Lifecycle, Optimistic Locking, Anti-Self-Approval & Ledger Exp
     }
   });
 
+  it('returns the boss own latest signature for reuse via /api/me/last-signature', async () => {
+    const dataDir = createTempDir();
+    const app = await buildApp({ dataDir, demoSeed: true });
+
+    try {
+      const hr = await loginAs(app, 'hr');
+      const finance = await loginAs(app, 'finance');
+      const boss = await loginAs(app, 'boss');
+
+      // 1. Boss has no persisted signature file initially (seed vouchers have bossSignaturePath = null)
+      const initialRes = await app.inject({
+        method: 'GET',
+        url: '/api/me/last-signature',
+        headers: { authorization: `Bearer ${boss.accessToken}` },
+      });
+      expect(initialRes.statusCode).toBe(200);
+      expect(initialRes.json<{ lastSignature: unknown }>().lastSignature).toBeNull();
+
+      // 2. Finance -> 403, unauthenticated -> 401
+      const finResForbidden = await app.inject({
+        method: 'GET',
+        url: '/api/me/last-signature',
+        headers: { authorization: `Bearer ${finance.accessToken}` },
+      });
+      expect(finResForbidden.statusCode).toBe(403);
+
+      const unauthRes = await app.inject({
+        method: 'GET',
+        url: '/api/me/last-signature',
+      });
+      expect(unauthRes.statusCode).toBe(401);
+
+      const createAndForward = async (title: string): Promise<VoucherDTO> => {
+        const createRes = await app.inject({
+          method: 'POST',
+          url: '/api/vouchers',
+          headers: { authorization: `Bearer ${hr.accessToken}` },
+          payload: {
+            type: 'expense',
+            department: '行政部',
+            title,
+            occurredDate: '2026-12-12',
+            submitImmediately: true,
+            items: [
+              {
+                category: '办公费',
+                description: title,
+                itemDate: '2026-12-12',
+                amountCents: 10000,
+              },
+            ],
+          },
+        });
+        expect(createRes.statusCode).toBe(201);
+        const created = createRes.json<{ voucher: VoucherDTO }>().voucher;
+
+        const finRes = await app.inject({
+          method: 'POST',
+          url: `/api/vouchers/${created.id}/finance-review`,
+          headers: { authorization: `Bearer ${finance.accessToken}` },
+          payload: {
+            action: 'approve',
+            version: created.version,
+            comment: '初审通过',
+          },
+        });
+        expect(finRes.statusCode).toBe(200);
+        return finRes.json<{ voucher: VoucherDTO }>().voucher;
+      };
+
+      // 3. Sign first voucher and verify /api/me/last-signature returns it
+      const v1 = await createAndForward('上次签名测试单1');
+      const sign1Res = await app.inject({
+        method: 'POST',
+        url: `/api/vouchers/${v1.id}/boss-sign`,
+        headers: { authorization: `Bearer ${boss.accessToken}` },
+        payload: {
+          action: 'sign',
+          version: v1.version,
+          signatureDataUrl: VALID_PNG_DATA_URL,
+        },
+      });
+      expect(sign1Res.statusCode).toBe(200);
+
+      const after1Res = await app.inject({
+        method: 'GET',
+        url: '/api/me/last-signature',
+        headers: { authorization: `Bearer ${boss.accessToken}` },
+      });
+      expect(after1Res.statusCode).toBe(200);
+      const after1 = after1Res.json<{
+        lastSignature: { signatureDataUrl: string; signedAt: string | null; voucherNo: string } | null;
+      }>().lastSignature;
+      expect(after1).not.toBeNull();
+      expect(after1?.signatureDataUrl).toBe(VALID_PNG_DATA_URL);
+      expect(after1?.voucherNo).toBe(v1.voucherNo);
+
+      // Ensure strictly later bossSignedAt timestamp for deterministic fallback test
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      // 4. Sign second voucher by reusing the returned signatureDataUrl
+      const v2 = await createAndForward('上次签名测试单2');
+      const sign2Res = await app.inject({
+        method: 'POST',
+        url: `/api/vouchers/${v2.id}/boss-sign`,
+        headers: { authorization: `Bearer ${boss.accessToken}` },
+        payload: {
+          action: 'sign',
+          version: v2.version,
+          signatureDataUrl: after1!.signatureDataUrl,
+        },
+      });
+      expect(sign2Res.statusCode).toBe(200);
+      const v2Approved = sign2Res.json<{ voucher: VoucherDTO }>().voucher;
+      expect(v2Approved.status).toBe('approved');
+      const v2SigPath = path.join(dataDir, 'uploads', 'signatures', `${v2.id}.png`);
+      expect(fs.existsSync(v2SigPath)).toBe(true);
+
+      // 5. Removing v2's signature file causes graceful fallback to v1
+      fs.rmSync(v2SigPath);
+      const fallbackRes = await app.inject({
+        method: 'GET',
+        url: '/api/me/last-signature',
+        headers: { authorization: `Bearer ${boss.accessToken}` },
+      });
+      expect(fallbackRes.statusCode).toBe(200);
+      const fallback = fallbackRes.json<{
+        lastSignature: { signatureDataUrl: string; signedAt: string | null; voucherNo: string } | null;
+      }>().lastSignature;
+      expect(fallback?.voucherNo).toBe(v1.voucherNo);
+      expect(fallback?.signatureDataUrl).toBe(VALID_PNG_DATA_URL);
+    } finally {
+      await app.close();
+    }
+  });
+
   it('freezes PATCH after submit with 409 and allows applicant edit and resubmit after rejection (Review Focus #3)', async () => {
     const dataDir = createTempDir();
     const app = await buildApp({ dataDir, demoSeed: true });
@@ -322,12 +458,12 @@ describe('Voucher Lifecycle, Optimistic Locking, Anti-Self-Approval & Ledger Exp
           type: 'expense',
           department: '行政部',
           title: '冻结测试报销单',
-          occurredDate: '2026-12-21',
+          occurredDate: '2026-12-11',
           items: [
             {
               category: '办公费',
               description: '初始明细',
-              itemDate: '2026-12-21',
+              itemDate: '2026-12-11',
               amountCents: 10000,
             },
           ],
@@ -356,7 +492,7 @@ describe('Voucher Lifecycle, Optimistic Locking, Anti-Self-Approval & Ledger Exp
             {
               category: '办公费',
               description: '篡改后',
-              itemDate: '2026-12-21',
+              itemDate: '2026-12-11',
               amountCents: 999900,
             },
           ],
@@ -400,7 +536,7 @@ describe('Voucher Lifecycle, Optimistic Locking, Anti-Self-Approval & Ledger Exp
             {
               category: '办公费',
               description: 'A4纸2箱',
-              itemDate: '2026-12-21',
+              itemDate: '2026-12-11',
               amountCents: 20000,
             },
           ],
@@ -462,13 +598,13 @@ describe('Voucher Lifecycle, Optimistic Locking, Anti-Self-Approval & Ledger Exp
           type: 'expense',
           department: '财务人事部',
           title: '自审拦截测试',
-          occurredDate: '2026-12-21',
+          occurredDate: '2026-12-11',
           submitImmediately: true,
           items: [
             {
               category: '差旅',
               description: '市内交通费',
-              itemDate: '2026-12-21',
+              itemDate: '2026-12-11',
               amountCents: 5000,
             },
           ],
@@ -531,19 +667,19 @@ describe('Voucher Lifecycle, Optimistic Locking, Anti-Self-Approval & Ledger Exp
           type: 'travel',
           department: '交付部',
           title: '=SUM(A1:A2) 差旅退余款测试',
-          occurredDate: '2026-12-22',
+          occurredDate: '2026-12-12',
           submitImmediately: true,
           items: [
             {
               category: '交通',
               description: '大巴车费',
-              itemDate: '2026-12-22',
+              itemDate: '2026-12-12',
               amountCents: 12000,
             },
             {
               category: '住宿',
               description: '快捷酒店1晚',
-              itemDate: '2026-12-22',
+              itemDate: '2026-12-12',
               amountCents: 18000,
             },
           ],
@@ -664,13 +800,13 @@ describe('Voucher Lifecycle, Optimistic Locking, Anti-Self-Approval & Ledger Exp
           type: 'expense',
           department: '行政部',
           title: '催办节流测试',
-          occurredDate: '2026-12-22',
+          occurredDate: '2026-12-12',
           submitImmediately: true,
           items: [
             {
               category: '办公费',
               description: '办公设备维修',
-              itemDate: '2026-12-22',
+              itemDate: '2026-12-12',
               amountCents: 15000,
             },
           ],
@@ -719,13 +855,13 @@ describe('Voucher Lifecycle, Optimistic Locking, Anti-Self-Approval & Ledger Exp
           type: 'payment',
           department: '行政部',
           title: '张敏备用金借款',
-          occurredDate: '2026-12-22',
+          occurredDate: '2026-12-12',
           submitImmediately: true,
           items: [
             {
               category: '借款',
               description: '项目差旅借款',
-              itemDate: '2026-12-22',
+              itemDate: '2026-12-12',
               amountCents: 200000,
             },
           ],
@@ -774,12 +910,12 @@ describe('Voucher Lifecycle, Optimistic Locking, Anti-Self-Approval & Ledger Exp
           type: 'payment',
           department: '财务部',
           title: '财务直接建单应被拦截',
-          occurredDate: '2026-12-22',
+          occurredDate: '2026-12-12',
           items: [
             {
               category: '对公付款',
               description: '税控盘服务费',
-              itemDate: '2026-12-22',
+              itemDate: '2026-12-12',
               amountCents: 28000,
             },
           ],
@@ -880,12 +1016,12 @@ describe('Voucher Lifecycle, Optimistic Locking, Anti-Self-Approval & Ledger Exp
           type: 'expense',
           department: '研发部',
           title: '研发专属机票报销',
-          occurredDate: '2026-12-25',
+          occurredDate: '2026-12-15',
           items: [
             {
               category: '机票',
               description: '北京出差',
-              itemDate: '2026-12-25',
+              itemDate: '2026-12-15',
               amountCents: 120000,
             },
           ],
@@ -910,12 +1046,12 @@ describe('Voucher Lifecycle, Optimistic Locking, Anti-Self-Approval & Ledger Exp
           type: 'expense',
           department: '行政部',
           title: '误填报销单作废测试',
-          occurredDate: '2026-12-26',
+          occurredDate: '2026-12-16',
           items: [
             {
               category: '办公费',
               description: '测试',
-              itemDate: '2026-12-26',
+              itemDate: '2026-12-16',
               amountCents: 5000,
             },
           ],
@@ -937,7 +1073,7 @@ describe('Voucher Lifecycle, Optimistic Locking, Anti-Self-Approval & Ledger Exp
       // Search with q and date range as finance
       const searchRes = await app.inject({
         method: 'GET',
-        url: '/api/vouchers?q=研发专属机票&fromDate=2026-12-25&toDate=2026-12-25',
+        url: '/api/vouchers?q=研发专属机票&fromDate=2026-12-15&toDate=2026-12-15',
         headers: { authorization: `Bearer ${finance.accessToken}` },
       });
       expect(searchRes.statusCode).toBe(200);
@@ -974,13 +1110,13 @@ describe('Voucher Lifecycle, Optimistic Locking, Anti-Self-Approval & Ledger Exp
           type: 'expense',
           department: '行政部',
           title: '签名落盘原子性测试',
-          occurredDate: '2026-12-22',
+          occurredDate: '2026-12-12',
           submitImmediately: true,
           items: [
             {
               category: '办公费',
               description: '测试用品',
-              itemDate: '2026-12-22',
+              itemDate: '2026-12-12',
               amountCents: 10000,
             },
           ],
@@ -1022,6 +1158,309 @@ describe('Voucher Lifecycle, Optimistic Locking, Anti-Self-Approval & Ledger Exp
       expect(afterRow?.status).toBe('pending_boss');
       expect(afterRow?.bossSignaturePath).toBeNull();
       expect(afterRow?.version).toBe(v2.version);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('enforces calendar date bounds on POST/PATCH vouchers and GET list/export queries', async () => {
+    const dataDir = createTempDir();
+    const app = await buildApp({ dataDir, demoSeed: true });
+
+    try {
+      const hr = await loginAs(app, 'hr');
+      const finance = await loginAs(app, 'finance');
+
+      const basePayload = {
+        type: 'expense',
+        department: '行政部',
+        title: '日期边界测试',
+        occurredDate: '2026-12-10',
+        items: [
+          {
+            category: '办公费',
+            description: '测试用品',
+            itemDate: '2026-12-10',
+            amountCents: 1000,
+          },
+        ],
+      };
+
+      // Before 2018
+      const beforeMinRes = await app.inject({
+        method: 'POST',
+        url: '/api/vouchers',
+        headers: { authorization: `Bearer ${hr.accessToken}` },
+        payload: { ...basePayload, occurredDate: '2017-12-31' },
+      });
+      expect(beforeMinRes.statusCode).toBe(400);
+
+      // Future occurredDate
+      const futureRes = await app.inject({
+        method: 'POST',
+        url: '/api/vouchers',
+        headers: { authorization: `Bearer ${hr.accessToken}` },
+        payload: { ...basePayload, occurredDate: '2099-01-01' },
+      });
+      expect(futureRes.statusCode).toBe(400);
+
+      // Invalid calendar date
+      const invalidCalRes = await app.inject({
+        method: 'POST',
+        url: '/api/vouchers',
+        headers: { authorization: `Bearer ${hr.accessToken}` },
+        payload: { ...basePayload, occurredDate: '2026-02-30' },
+      });
+      expect(invalidCalRes.statusCode).toBe(400);
+
+      // Travel startDate > endDate
+      const badTravelRes = await app.inject({
+        method: 'POST',
+        url: '/api/vouchers',
+        headers: { authorization: `Bearer ${hr.accessToken}` },
+        payload: {
+          ...basePayload,
+          type: 'travel',
+          formData: {
+            startDate: '2026-12-15',
+            endDate: '2026-12-12',
+          },
+        },
+      });
+      expect(badTravelRes.statusCode).toBe(400);
+
+      // Loan expectedRepayDate before occurredDate
+      const repayBeforeRes = await app.inject({
+        method: 'POST',
+        url: '/api/vouchers',
+        headers: { authorization: `Bearer ${hr.accessToken}` },
+        payload: {
+          ...basePayload,
+          type: 'payment',
+          formData: {
+            paymentType: 'loan',
+            expectedRepayDate: '2026-12-09',
+          },
+        },
+      });
+      expect(repayBeforeRes.statusCode).toBe(400);
+
+      // Loan expectedRepayDate more than 3 years ahead
+      const repayTooFarRes = await app.inject({
+        method: 'POST',
+        url: '/api/vouchers',
+        headers: { authorization: `Bearer ${hr.accessToken}` },
+        payload: {
+          ...basePayload,
+          type: 'payment',
+          formData: {
+            paymentType: 'loan',
+            expectedRepayDate: '2099-01-01',
+          },
+        },
+      });
+      expect(repayTooFarRes.statusCode).toBe(400);
+
+      // PATCH cross-field inversion: move occurredDate past existing expectedRepayDate
+      const validLoanRes = await app.inject({
+        method: 'POST',
+        url: '/api/vouchers',
+        headers: { authorization: `Bearer ${hr.accessToken}` },
+        payload: {
+          ...basePayload,
+          type: 'payment',
+          occurredDate: '2026-12-05',
+          items: [{ ...basePayload.items[0]!, itemDate: '2026-12-05' }],
+          formData: {
+            paymentType: 'loan',
+            expectedRepayDate: '2026-12-10',
+          },
+        },
+      });
+      expect(validLoanRes.statusCode).toBe(201);
+      const loan = validLoanRes.json<{ voucher: VoucherDTO }>().voucher;
+
+      const patchInvertRes = await app.inject({
+        method: 'PATCH',
+        url: `/api/vouchers/${loan.id}`,
+        headers: { authorization: `Bearer ${hr.accessToken}` },
+        payload: {
+          occurredDate: '2026-12-12',
+          version: loan.version,
+        },
+      });
+      expect(patchInvertRes.statusCode).toBe(400);
+
+      // GET /api/vouchers and /api/ledger/export date range validations
+      const badQueries = [
+        'fromDate=2026-12-15&toDate=2026-12-10',
+        'toDate=2099-01-01',
+        'fromDate=2017-12-31',
+      ];
+      for (const qs of badQueries) {
+        const listRes = await app.inject({
+          method: 'GET',
+          url: `/api/vouchers?${qs}`,
+          headers: { authorization: `Bearer ${finance.accessToken}` },
+        });
+        expect(listRes.statusCode).toBe(400);
+
+        const exportRes = await app.inject({
+          method: 'GET',
+          url: `/api/ledger/export?${qs}`,
+          headers: { authorization: `Bearer ${finance.accessToken}` },
+        });
+        expect(exportRes.statusCode).toBe(400);
+      }
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('rejects oversized item amounts, negative/oversized preBorrowedCents, and out-of-range travel days', async () => {
+    const dataDir = createTempDir();
+    const app = await buildApp({ dataDir, demoSeed: true });
+
+    try {
+      const hr = await loginAs(app, 'hr');
+      const basePayload = {
+        type: 'travel',
+        department: '研发部',
+        title: '金额与天数边界测试',
+        occurredDate: '2026-12-10',
+        items: [
+          {
+            category: '交通费',
+            description: '高铁',
+            itemDate: '2026-12-10',
+            amountCents: 10000,
+          },
+        ],
+      };
+
+      const oversizedItemRes = await app.inject({
+        method: 'POST',
+        url: '/api/vouchers',
+        headers: { authorization: `Bearer ${hr.accessToken}` },
+        payload: {
+          ...basePayload,
+          items: [{ ...basePayload.items[0]!, amountCents: 10_000_000_000 }],
+        },
+      });
+      expect(oversizedItemRes.statusCode).toBe(400);
+
+      const negativePreRes = await app.inject({
+        method: 'POST',
+        url: '/api/vouchers',
+        headers: { authorization: `Bearer ${hr.accessToken}` },
+        payload: {
+          ...basePayload,
+          formData: { preBorrowedCents: -100, days: 1 },
+        },
+      });
+      expect(negativePreRes.statusCode).toBe(400);
+
+      const oversizedPreRes = await app.inject({
+        method: 'POST',
+        url: '/api/vouchers',
+        headers: { authorization: `Bearer ${hr.accessToken}` },
+        payload: {
+          ...basePayload,
+          formData: { preBorrowedCents: 10_000_000_000, days: 1 },
+        },
+      });
+      expect(oversizedPreRes.statusCode).toBe(400);
+
+      const badDaysRes = await app.inject({
+        method: 'POST',
+        url: '/api/vouchers',
+        headers: { authorization: `Bearer ${hr.accessToken}` },
+        payload: {
+          ...basePayload,
+          formData: { preBorrowedCents: 0, days: 366 },
+        },
+      });
+      expect(badDaysRes.statusCode).toBe(400);
+
+      const badStepDaysRes = await app.inject({
+        method: 'POST',
+        url: '/api/vouchers',
+        headers: { authorization: `Bearer ${hr.accessToken}` },
+        payload: {
+          ...basePayload,
+          formData: { preBorrowedCents: 0, days: 1.3 },
+        },
+      });
+      expect(badStepDaysRes.statusCode).toBe(400);
+
+      // Vendor payment missing payeeName & bank transfer missing bank info
+      const vendorMissingPayeeRes = await app.inject({
+        method: 'POST',
+        url: '/api/vouchers',
+        headers: { authorization: `Bearer ${hr.accessToken}` },
+        payload: {
+          ...basePayload,
+          type: 'payment',
+          formData: { paymentType: 'vendor_payment', paymentMethod: 'cash' },
+        },
+      });
+      expect(vendorMissingPayeeRes.statusCode).toBe(400);
+
+      const transferMissingBankRes = await app.inject({
+        method: 'POST',
+        url: '/api/vouchers',
+        headers: { authorization: `Bearer ${hr.accessToken}` },
+        payload: {
+          ...basePayload,
+          type: 'payment',
+          formData: {
+            paymentType: 'vendor_payment',
+            payeeName: '供应商A',
+            paymentMethod: 'bank_transfer',
+          },
+        },
+      });
+      expect(transferMissingBankRes.statusCode).toBe(400);
+
+      const badBankAccRes = await app.inject({
+        method: 'POST',
+        url: '/api/vouchers',
+        headers: { authorization: `Bearer ${hr.accessToken}` },
+        payload: {
+          ...basePayload,
+          type: 'payment',
+          formData: {
+            paymentType: 'vendor_payment',
+            payeeName: '供应商A',
+            paymentMethod: 'bank_transfer',
+            bankName: '招商银行',
+            bankAccount: '123-abc',
+          },
+        },
+      });
+      expect(badBankAccRes.statusCode).toBe(400);
+
+      // Spaces in bank account are normalized to pure digits on save
+      const okBankRes = await app.inject({
+        method: 'POST',
+        url: '/api/vouchers',
+        headers: { authorization: `Bearer ${hr.accessToken}` },
+        payload: {
+          ...basePayload,
+          type: 'payment',
+          formData: {
+            paymentType: 'vendor_payment',
+            payeeName: '供应商A',
+            paymentMethod: 'bank_transfer',
+            bankName: '招商银行',
+            bankAccount: '6222 0210 0111 1234',
+          },
+        },
+      });
+      expect(okBankRes.statusCode).toBe(201);
+      expect(okBankRes.json<{ voucher: VoucherDTO }>().voucher.formData['bankAccount']).toBe(
+        '6222021001111234',
+      );
     } finally {
       await app.close();
     }

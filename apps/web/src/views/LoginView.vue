@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
+import { FIELD_MAX_LENGTH, validateHttpUrl } from '@caiwutong/shared';
 import {
   apiFetch,
   ApiError,
@@ -59,9 +60,12 @@ function resolveSafeRedirect(fallbackRoute: string): string {
 
 async function validateAndSaveServerUrl(raw: string): Promise<boolean> {
   const trimmed = normalizeBaseUrl(raw);
-  if (trimmed && !/^https?:\/\/.+/.test(trimmed)) {
-    formError.value = '服务器地址需以 http:// 或 https:// 开头';
-    return false;
+  if (trimmed) {
+    const urlErr = validateHttpUrl(trimmed, '服务器地址');
+    if (urlErr) {
+      formError.value = urlErr;
+      return false;
+    }
   }
   await setServerBaseUrl(trimmed);
   serverUrlInput.value = trimmed;
@@ -168,6 +172,7 @@ onMounted(async () => {
               v-model="username"
               name="username"
               type="text"
+              :maxlength="FIELD_MAX_LENGTH.username"
               autocomplete="username"
               autocorrect="off"
               autocapitalize="none"
@@ -200,6 +205,7 @@ onMounted(async () => {
               v-model="password"
               name="password"
               :type="showPassword ? 'text' : 'password'"
+              :maxlength="FIELD_MAX_LENGTH.password"
               autocomplete="current-password"
               enterkeyhint="done"
               required
@@ -287,6 +293,7 @@ onMounted(async () => {
               id="server-base-url"
               v-model="serverUrlInput"
               type="url"
+              :maxlength="FIELD_MAX_LENGTH.url"
               inputmode="url"
               autocomplete="url"
               autocorrect="off"

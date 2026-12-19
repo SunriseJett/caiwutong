@@ -1,6 +1,49 @@
 import { z } from 'zod';
+import {
+  FIELD_MAX_LENGTH,
+  MAX_VOUCHER_ITEMS,
+  WECOM_USER_ID_REGEX,
+  validateBankAccount,
+  validateChinaMobile,
+  validateHttpUrl,
+  validateTravelDays,
+} from './constraints.js';
+import {
+  validateDateRange,
+  validateExpectedRepayDate,
+  validateHistoricalDate,
+} from './date.js';
+import {
+  MAX_AMOUNT_CENTS,
+  MAX_AMOUNT_YUAN_LABEL,
+} from './money.js';
 
-const dateStringSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, '日期格式需为 YYYY-MM-DD');
+const FORM_DATA_TEXT_LIMITS: Array<[string, string, number]> = [
+  ['actualClaimant', '实际报销人', FIELD_MAX_LENGTH.personName],
+  ['actualTraveler', '实际出差人', FIELD_MAX_LENGTH.personName],
+  ['destination', '出差地点', FIELD_MAX_LENGTH.destination],
+  ['reason', '出差事由说明', FIELD_MAX_LENGTH.travelReason],
+  ['remark', '备注', FIELD_MAX_LENGTH.remark],
+  ['payeeName', '收款人/单位名称', FIELD_MAX_LENGTH.payeeName],
+  ['bankName', '开户银行', FIELD_MAX_LENGTH.bankName],
+];
+
+const VALID_PAYMENT_METHODS = new Set(['bank_transfer', 'online_banking', 'cash']);
+
+function createHistoricalDateSchema(label: string) {
+  return z
+    .string()
+    .trim()
+    .superRefine((val, ctx) => {
+      const err = validateHistoricalDate(val, label);
+      if (err) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: err,
+        });
+      }
+    });
+}
 
 export const userRoleSchema = z.enum(['hr', 'finance', 'boss', 'admin']);
 export const voucherTypeSchema = z.enum(['expense', 'travel', 'payment']);
@@ -10,23 +53,111 @@ export const notifyChannelSchema = z.enum(['mock', 'wecom', 'webhook']);
 export const voucherItemSchema = z.object({
   category: z.string().trim().min(1, '费用类别不能为空').max(100),
   description: z.string().trim().min(1, '摘要说明不能为空').max(500),
-  itemDate: z.string().trim().min(1, '发生日期不能为空').max(50),
+  itemDate: createHistoricalDateSchema('明细发生日期'),
   quantity: z.number().positive().optional().nullable(),
-  amountCents: z.number().int('金额必须为整数分').positive('明细金额必须大于 0'),
+  amountCents: z
+    .number()
+    .int('金额必须为整数分')
+    .positive('明细金额必须大于 0')
+    .max(MAX_AMOUNT_CENTS, `单条明细金额不能超过 ${MAX_AMOUNT_YUAN_LABEL} 元`),
   extra: z.record(z.string(), z.unknown()).optional().nullable(),
 });
 
 function validatePaymentAndTravelFormData(
   type: 'expense' | 'travel' | 'payment' | undefined,
   formData: Record<string, unknown> | undefined,
+  occurredDate: string | undefined,
   ctx: z.RefinementCtx,
 ): void {
   if (!formData) {
     return;
   }
 
+  for (const [key, label, maxLen] of FORM_DATA_TEXT_LIMITS) {
+    const raw = formData[key];
+    if (raw === undefined || raw === null) continue;
+    if (typeof raw !== 'string') {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['formData', key],
+        message: `${label}格式无效`,
+      });
+    } else if (raw.trim().length > maxLen) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['formData', key],
+        message: `${label}不能超过 ${maxLen} 字`,
+      });
+    }
+  }
+
   const paymentType = formData['paymentType'];
   const isLoan = paymentType === 'loan' || paymentType === '员工借款';
+  const isVendorPayment = paymentType === 'vendor_payment' || paymentType === '对公付款';
+
+  if (type === 'payment' && isVendorPayment) {
+    const payeeName = formData['payeeName'];
+    if (typeof payeeName !== 'string' || payeeName.trim().length === 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['formData', 'payeeName'],
+        message: '对公付款单据必须填写收款人/单位名称',
+      });
+    }
+  }
+
+  const rawPaymentMethod = formData['paymentMethod'];
+  if (
+    type === 'payment' &&
+    rawPaymentMethod !== undefined &&
+    rawPaymentMethod !== null &&
+    rawPaymentMethod !== ''
+  ) {
+    if (typeof rawPaymentMethod !== 'string' || !VALID_PAYMENT_METHODS.has(rawPaymentMethod)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['formData', 'paymentMethod'],
+        message: '付款方式无效',
+      });
+    } else if (rawPaymentMethod === 'bank_transfer' || rawPaymentMethod === 'online_banking') {
+      const bankName = formData['bankName'];
+      if (typeof bankName !== 'string' || bankName.trim().length === 0) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['formData', 'bankName'],
+          message: '对公转账/网银支付必须填写开户银行',
+        });
+      }
+      const bankAccount = formData['bankAccount'];
+      if (typeof bankAccount !== 'string' || bankAccount.trim().length === 0) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['formData', 'bankAccount'],
+          message: '对公转账/网银支付必须填写银行账号',
+        });
+      }
+    }
+  }
+
+  const rawBankAccount = formData['bankAccount'];
+  if (rawBankAccount !== undefined && rawBankAccount !== null && rawBankAccount !== '') {
+    if (typeof rawBankAccount !== 'string') {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['formData', 'bankAccount'],
+        message: '银行账号需为 8–30 位纯数字',
+      });
+    } else if (rawBankAccount.trim().length > 0) {
+      const bankErr = validateBankAccount(rawBankAccount);
+      if (bankErr) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['formData', 'bankAccount'],
+          message: bankErr,
+        });
+      }
+    }
+  }
 
   if ((type === 'payment' || paymentType !== undefined) && isLoan) {
     const repayDate = formData['expectedRepayDate'];
@@ -36,6 +167,111 @@ function validatePaymentAndTravelFormData(
         path: ['formData', 'expectedRepayDate'],
         message: '借款类型单据必须填写预计归还/冲账日期',
       });
+    } else {
+      const repayErr = validateExpectedRepayDate(repayDate.trim(), occurredDate);
+      if (repayErr) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['formData', 'expectedRepayDate'],
+          message: repayErr,
+        });
+      }
+    }
+  } else if (
+    (type === 'payment' || formData['expectedRepayDate'] !== undefined) &&
+    formData['expectedRepayDate'] !== undefined &&
+    formData['expectedRepayDate'] !== null &&
+    formData['expectedRepayDate'] !== ''
+  ) {
+    const repayDate = formData['expectedRepayDate'];
+    if (typeof repayDate !== 'string') {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['formData', 'expectedRepayDate'],
+        message: '预计归还/冲账日期不是有效的年月日（需为 YYYY-MM-DD）',
+      });
+    } else if (repayDate.trim().length > 0) {
+      const repayErr = validateExpectedRepayDate(repayDate.trim(), occurredDate);
+      if (repayErr) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['formData', 'expectedRepayDate'],
+          message: repayErr,
+        });
+      }
+    }
+  }
+
+  if (
+    type === 'travel' ||
+    formData['startDate'] !== undefined ||
+    formData['endDate'] !== undefined
+  ) {
+    const rawStart = formData['startDate'];
+    const rawEnd = formData['endDate'];
+    let validStart: string | undefined;
+    let validEnd: string | undefined;
+
+    if (rawStart !== undefined && rawStart !== null && rawStart !== '') {
+      if (typeof rawStart !== 'string') {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['formData', 'startDate'],
+          message: '出发日期不是有效的年月日（需为 YYYY-MM-DD）',
+        });
+      } else {
+        const trimmed = rawStart.trim();
+        if (trimmed.length > 0) {
+          const startErr = validateHistoricalDate(trimmed, '出发日期');
+          if (startErr) {
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              path: ['formData', 'startDate'],
+              message: startErr,
+            });
+          } else {
+            validStart = trimmed;
+          }
+        }
+      }
+    }
+
+    if (rawEnd !== undefined && rawEnd !== null && rawEnd !== '') {
+      if (typeof rawEnd !== 'string') {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['formData', 'endDate'],
+          message: '返回日期不是有效的年月日（需为 YYYY-MM-DD）',
+        });
+      } else {
+        const trimmed = rawEnd.trim();
+        if (trimmed.length > 0) {
+          const endErr = validateHistoricalDate(trimmed, '返回日期');
+          if (endErr) {
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              path: ['formData', 'endDate'],
+              message: endErr,
+            });
+          } else {
+            validEnd = trimmed;
+          }
+        }
+      }
+    }
+
+    if (validStart && validEnd) {
+      const rangeErr = validateDateRange(validStart, validEnd, {
+        from: '出发日期',
+        to: '返回日期',
+      });
+      if (rangeErr) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['formData', 'endDate'],
+          message: rangeErr,
+        });
+      }
     }
   }
 
@@ -47,6 +283,37 @@ function validatePaymentAndTravelFormData(
         path: ['formData', 'preBorrowedCents'],
         message: '预借旅费必须为非负整数分',
       });
+    } else if (pre > MAX_AMOUNT_CENTS) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['formData', 'preBorrowedCents'],
+        message: `预借旅费不能超过 ${MAX_AMOUNT_YUAN_LABEL} 元`,
+      });
+    }
+  }
+
+  if (
+    type === 'travel' &&
+    formData['days'] !== undefined &&
+    formData['days'] !== null &&
+    formData['days'] !== ''
+  ) {
+    const daysVal = formData['days'];
+    if (typeof daysVal !== 'number') {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['formData', 'days'],
+        message: '出差天数必须为 0.5 的倍数（0.5～365 天）',
+      });
+    } else {
+      const daysCheck = validateTravelDays(daysVal);
+      if (daysCheck.error) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['formData', 'days'],
+          message: daysCheck.error,
+        });
+      }
     }
   }
 }
@@ -56,13 +323,16 @@ export const createVoucherSchema = z
     type: voucherTypeSchema,
     department: z.string().trim().min(1, '部门不能为空').max(100),
     title: z.string().trim().min(1, '事由摘要不能为空').max(200),
-    occurredDate: dateStringSchema,
-    items: z.array(voucherItemSchema).min(1, '至少需要一条费用明细'),
+    occurredDate: createHistoricalDateSchema('发生日期'),
+    items: z
+      .array(voucherItemSchema)
+      .min(1, '至少需要一条费用明细')
+      .max(MAX_VOUCHER_ITEMS, `单张单据最多包含 ${MAX_VOUCHER_ITEMS} 条费用明细`),
     formData: z.record(z.string(), z.unknown()).optional().default({}),
     submitImmediately: z.boolean().optional(),
   })
   .superRefine((data, ctx) => {
-    validatePaymentAndTravelFormData(data.type, data.formData, ctx);
+    validatePaymentAndTravelFormData(data.type, data.formData, data.occurredDate, ctx);
   });
 
 export const updateVoucherSchema = z
@@ -70,13 +340,17 @@ export const updateVoucherSchema = z
     type: voucherTypeSchema.optional(),
     department: z.string().trim().min(1).max(100).optional(),
     title: z.string().trim().min(1).max(200).optional(),
-    occurredDate: dateStringSchema.optional(),
-    items: z.array(voucherItemSchema).min(1, '至少需要一条费用明细').optional(),
+    occurredDate: createHistoricalDateSchema('发生日期').optional(),
+    items: z
+      .array(voucherItemSchema)
+      .min(1, '至少需要一条费用明细')
+      .max(MAX_VOUCHER_ITEMS, `单张单据最多包含 ${MAX_VOUCHER_ITEMS} 条费用明细`)
+      .optional(),
     formData: z.record(z.string(), z.unknown()).optional(),
     version: z.number().int().positive().optional(),
   })
   .superRefine((data, ctx) => {
-    validatePaymentAndTravelFormData(data.type, data.formData, ctx);
+    validatePaymentAndTravelFormData(data.type, data.formData, data.occurredDate, ctx);
   });
 
 export const reviewActionSchema = z
@@ -142,14 +416,53 @@ export const createUserSchema = z.object({
     .regex(/^[a-zA-Z0-9_.-]+$/, '用户名仅支持字母、数字及 _.-'),
   password: z.string().min(6, '密码至少 6 位').max(128),
   realName: z.string().trim().min(1, '真实姓名不能为空').max(64),
-  phone: z.string().trim().max(32).optional().nullable(),
-  wecomUserId: z.string().trim().max(64).optional().nullable(),
+  phone: z
+    .string()
+    .trim()
+    .superRefine((val, ctx) => {
+      if (val.length === 0) return;
+      const err = validateChinaMobile(val);
+      if (err) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: err });
+      }
+    })
+    .optional()
+    .nullable(),
+  wecomUserId: z
+    .string()
+    .trim()
+    .max(64, '企业微信 UserID 不能超过 64 位')
+    .superRefine((val, ctx) => {
+      if (val.length === 0) return;
+      if (!WECOM_USER_ID_REGEX.test(val)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: '企业微信 UserID 仅支持字母、数字及 _.@-',
+        });
+      }
+    })
+    .optional()
+    .nullable(),
   roles: z.array(userRoleSchema).min(1, '至少分配一个角色'),
   isActive: z.boolean().optional().default(true),
 });
 
+function createOptionalHttpUrlSchema(label: string) {
+  return z
+    .string()
+    .trim()
+    .superRefine((val, ctx) => {
+      if (val.length === 0) return;
+      const err = validateHttpUrl(val, label);
+      if (err) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: err });
+      }
+    })
+    .optional();
+}
+
 export const updateSettingsSchema = z.object({
-  companyName: z.string().trim().min(1, '公司抬头不能为空').max(120).optional(),
+  companyName: z.string().trim().min(1, '公司抬头不能为空').max(120, '公司抬头不能超过 120 字').optional(),
   defaultPaperSize: paperSizeSchema.optional(),
   allowSelfApproval: z.boolean().optional(),
   showReprintWatermarkByDefault: z.boolean().optional(),
@@ -157,9 +470,14 @@ export const updateSettingsSchema = z.object({
   wecomCorpId: z.string().trim().max(128).optional(),
   wecomAgentId: z.string().trim().max(64).optional(),
   wecomSecret: z.string().trim().max(256).optional(),
-  wecomWebhookUrl: z.string().trim().url('Webhook 地址格式无效').or(z.literal('')).optional(),
-  publicBaseUrl: z.string().trim().url('公开访问地址格式无效').or(z.literal('')).optional(),
-  overdueRemindHours: z.number().int().min(0).max(720).optional(),
+  wecomWebhookUrl: createOptionalHttpUrlSchema('Webhook 地址'),
+  publicBaseUrl: createOptionalHttpUrlSchema('公开访问地址'),
+  overdueRemindHours: z
+    .number({ invalid_type_error: '超时自动催办阈值必须为 0 到 720 之间的整数' })
+    .int('超时自动催办阈值必须为 0 到 720 之间的整数')
+    .min(0, '超时自动催办阈值必须为 0 到 720 之间的整数')
+    .max(720, '超时自动催办阈值必须为 0 到 720 之间的整数')
+    .optional(),
 });
 
 export type CreateVoucherInput = z.infer<typeof createVoucherSchema>;

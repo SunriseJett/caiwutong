@@ -125,12 +125,12 @@ async function createExpenseDraft(
       type: 'expense',
       department: '行政人事部',
       title,
-      occurredDate: '2026-12-20',
+      occurredDate: '2026-12-10',
       items: [
         {
           category: '办公费',
           description: '打印耗材',
-          itemDate: '2026-12-20',
+          itemDate: '2026-12-10',
           amountCents: 25000,
         },
       ],

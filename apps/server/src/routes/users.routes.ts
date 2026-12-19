@@ -1,5 +1,10 @@
 import crypto from 'node:crypto';
-import { createUserSchema, userRoleSchema } from '@caiwutong/shared';
+import {
+  WECOM_USER_ID_REGEX,
+  createUserSchema,
+  userRoleSchema,
+  validateChinaMobile,
+} from '@caiwutong/shared';
 import { asc, eq } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -9,8 +14,33 @@ import { hashPassword, parseUserRoles, toUserDTO } from '../services/auth.servic
 
 const updateUserSchema = z.object({
   realName: z.string().trim().min(1, '真实姓名不能为空').max(64).optional(),
-  phone: z.string().trim().max(32).optional().nullable(),
-  wecomUserId: z.string().trim().max(64).optional().nullable(),
+  phone: z
+    .string()
+    .trim()
+    .superRefine((val, ctx) => {
+      if (val.length === 0) return;
+      const err = validateChinaMobile(val);
+      if (err) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: err });
+      }
+    })
+    .optional()
+    .nullable(),
+  wecomUserId: z
+    .string()
+    .trim()
+    .max(64, '企业微信 UserID 不能超过 64 位')
+    .superRefine((val, ctx) => {
+      if (val.length === 0) return;
+      if (!WECOM_USER_ID_REGEX.test(val)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: '企业微信 UserID 仅支持字母、数字及 _.@-',
+        });
+      }
+    })
+    .optional()
+    .nullable(),
   roles: z.array(userRoleSchema).min(1, '至少分配一个角色').optional(),
   isActive: z.boolean().optional(),
   password: z.string().min(6, '密码至少 6 位').max(128).optional(),

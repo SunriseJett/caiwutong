@@ -781,4 +781,38 @@ describe('Pluggable Async Notification Engine, Settings, WW_verify & APK Version
       await app2.close();
     }
   });
+
+  it('rejects javascript URLs and incomplete wecom/webhook channel configurations in PUT /api/settings', async () => {
+    const dataDir = createTempDir();
+    const app = await buildApp({ dataDir, demoSeed: true });
+    try {
+      const admin = await loginAs(app, 'admin');
+
+      const jsUrlRes = await app.inject({
+        method: 'PUT',
+        url: '/api/settings',
+        headers: { authorization: `Bearer ${admin.accessToken}` },
+        payload: { publicBaseUrl: 'javascript:alert(1)' },
+      });
+      expect(jsUrlRes.statusCode).toBe(400);
+
+      const incompleteWecomRes = await app.inject({
+        method: 'PUT',
+        url: '/api/settings',
+        headers: { authorization: `Bearer ${admin.accessToken}` },
+        payload: { notifyChannel: 'wecom' },
+      });
+      expect(incompleteWecomRes.statusCode).toBe(400);
+
+      const incompleteWebhookRes = await app.inject({
+        method: 'PUT',
+        url: '/api/settings',
+        headers: { authorization: `Bearer ${admin.accessToken}` },
+        payload: { notifyChannel: 'webhook', wecomWebhookUrl: '' },
+      });
+      expect(incompleteWebhookRes.statusCode).toBe(400);
+    } finally {
+      await app.close();
+    }
+  });
 });

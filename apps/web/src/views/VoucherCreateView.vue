@@ -2,10 +2,30 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { RouterLink, useRoute, useRouter } from 'vue-router';
 import {
+  FIELD_MAX_LENGTH,
+  MAX_REPAY_YEARS_AHEAD,
+  MAX_VOUCHER_ATTACHMENTS,
+  MAX_VOUCHER_ITEMS,
+  MIN_ALLOWED_DATE,
+  addYearsClamped,
+  calculateInclusiveDays,
   centsToChineseUpper,
   computeTravelNetPayable,
   formatCentsToYuan,
-  parseYuanToCents,
+  getTodayDateString,
+  isValidCalendarDate,
+  normalizeBankAccount,
+  normalizeNonNegativeYuanOnBlur,
+  parseStrictNonNegativeYuanToCents,
+  sanitizeBankAccountInput,
+  sanitizeNonNegativeYuanInput,
+  sanitizeTravelDaysInput,
+  validateAttachmentFileMeta,
+  validateBankAccount,
+  validateDateRange,
+  validateExpectedRepayDate,
+  validateHistoricalDate,
+  validateTravelDays,
   type AttachmentDTO,
   type VoucherDTO,
   type VoucherItemDTO,
@@ -43,6 +63,8 @@ interface QueuedAttachment {
   previewUrl?: string;
 }
 
+const DEPARTMENT_OPTIONS = ['人事部', '行政部', '财务部', '研发部'] as const;
+
 const DEFAULT_CATEGORIES: Record<VoucherType, string[]> = {
   expense: ['办公费', '招待费', '邮电通讯费', '水电物业费', '其他费用'],
   travel: ['交通费', '住宿费', '出差补贴', '餐饮费', '其他差旅费'],
@@ -53,13 +75,8 @@ const route = useRoute();
 const router = useRouter();
 const auth = useAuthStore();
 
-function todayDateStr(): string {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-}
+const todayDate = ref(getTodayDateString());
+const minDate = MIN_ALLOWED_DATE;
 
 let rowCounter = 0;
 function nextLocalId(prefix: string): string {
@@ -72,7 +89,7 @@ function createEmptyItem(type: VoucherType): DraftItemRow {
     localId: nextLocalId('item'),
     category: DEFAULT_CATEGORIES[type][0] ?? '费用',
     description: '',
-    itemDate: todayDateStr(),
+    itemDate: getTodayDateString(),
     quantity: '1',
     amountYuan: '',
   };
@@ -83,8 +100,15 @@ const editingId = ref<string | null>(null);
 const editingVersion = ref<number | null>(null);
 
 const title = ref('');
-const department = ref('综合部');
-const occurredDate = ref(todayDateStr());
+const department = ref<string>(DEPARTMENT_OPTIONS[0]);
+const departmentOptions = computed<string[]>(() => {
+  const current = department.value.trim();
+  if (current && !(DEPARTMENT_OPTIONS as readonly string[]).includes(current)) {
+    return [current, ...DEPARTMENT_OPTIONS];
+  }
+  return [...DEPARTMENT_OPTIONS];
+});
+const occurredDate = ref(getTodayDateString());
 
 // Expense specific
 const actualClaimant = ref(auth.user.value?.realName ?? '');
@@ -93,8 +117,8 @@ const expenseRemark = ref('');
 // Travel specific
 const actualTraveler = ref(auth.user.value?.realName ?? '');
 const destination = ref('');
-const startDate = ref(todayDateStr());
-const endDate = ref(todayDateStr());
+const startDate = ref(getTodayDateString());
+const endDate = ref(getTodayDateString());
 const travelDays = ref('1');
 const travelReason = ref('');
 const relatedLoanVoucherId = ref('');
@@ -123,17 +147,140 @@ const errorMsg = ref('');
 const successMsg = ref('');
 const duplicateWarning = ref(false);
 const fileInputRef = ref<HTMLInputElement | null>(null);
+const occurredDateInputRef = ref<HTMLInputElement | null>(null);
+const startDateInputRef = ref<HTMLInputElement | null>(null);
+const endDateInputRef = ref<HTMLInputElement | null>(null);
+const repayDateInputRef = ref<HTMLInputElement | null>(null);
+
+const maxRepayDate = computed(() => addYearsClamped(todayDate.value, MAX_REPAY_YEARS_AHEAD));
+const repayMinDate = computed(() =>
+  isValidCalendarDate(occurredDate.value) && occurredDate.value >= MIN_ALLOWED_DATE
+    ? occurredDate.value
+    : MIN_ALLOWED_DATE,
+);
+const travelStartMaxDate = computed(() =>
+  isValidCalendarDate(endDate.value) && endDate.value <= todayDate.value
+    ? endDate.value
+    : todayDate.value,
+);
+const travelEndMinDate = computed(() =>
+  isValidCalendarDate(startDate.value) && startDate.value >= MIN_ALLOWED_DATE
+    ? startDate.value
+    : MIN_ALLOWED_DATE,
+);
+
+function refreshTodayDate(): void {
+  todayDate.value = getTodayDateString();
+}
+
+function handleVisibilityChange(): void {
+  if (document.visibilityState === 'visible') {
+    refreshTodayDate();
+  }
+}
+
+function handleMoneyKeydown(event: KeyboardEvent): void {
+  if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey) {
+    return;
+  }
+  const key = event.key;
+  if (key.length > 1) {
+    return;
+  }
+  if (!/^[0-9０-９.。,，]$/.test(key)) {
+    event.preventDefault();
+  }
+}
+
+function handleItemAmountInput(row: DraftItemRow, event: Event): void {
+  const input = event.target as HTMLInputElement;
+  const sanitized = sanitizeNonNegativeYuanInput(input.value);
+  row.amountYuan = sanitized;
+  if (input.value !== sanitized) {
+    input.value = sanitized;
+  }
+}
+
+function handleItemAmountBlur(row: DraftItemRow): void {
+  row.amountYuan = normalizeNonNegativeYuanOnBlur(row.amountYuan);
+}
+
+function handlePreBorrowedInput(event: Event): void {
+  const input = event.target as HTMLInputElement;
+  const sanitized = sanitizeNonNegativeYuanInput(input.value);
+  preBorrowedYuan.value = sanitized;
+  if (input.value !== sanitized) {
+    input.value = sanitized;
+  }
+}
+
+function handlePreBorrowedBlur(): void {
+  preBorrowedYuan.value = normalizeNonNegativeYuanOnBlur(preBorrowedYuan.value, {
+    defaultEmpty: '0.00',
+  });
+}
+
+function handleTravelDaysKeydown(event: KeyboardEvent): void {
+  if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey) {
+    return;
+  }
+  const key = event.key;
+  if (key.length > 1) return;
+  if (!/^[0-9０-９.。]$/.test(key)) {
+    event.preventDefault();
+  }
+}
+
+function handleTravelDaysInput(event: Event): void {
+  const input = event.target as HTMLInputElement;
+  const sanitized = sanitizeTravelDaysInput(input.value);
+  travelDays.value = sanitized;
+  if (input.value !== sanitized) {
+    input.value = sanitized;
+  }
+}
+
+function handleBankAccountKeydown(event: KeyboardEvent): void {
+  if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey) {
+    return;
+  }
+  const key = event.key;
+  if (key.length > 1) return;
+  if (!/^[0-9０-９ ]$/.test(key)) {
+    event.preventDefault();
+  }
+}
+
+function handleBankAccountInput(event: Event): void {
+  const input = event.target as HTMLInputElement;
+  const sanitized = sanitizeBankAccountInput(input.value);
+  bankAccount.value = sanitized;
+  if (input.value !== sanitized) {
+    input.value = sanitized;
+  }
+}
+
+function handleBankAccountBlur(): void {
+  bankAccount.value = sanitizeBankAccountInput(bankAccount.value).trim();
+}
+
+let hydratingForm = false;
+watch(
+  [startDate, endDate],
+  ([nextStart, nextEnd]) => {
+    if (hydratingForm) return;
+    const calc = calculateInclusiveDays(nextStart, nextEnd);
+    if (calc !== null) {
+      travelDays.value = String(calc);
+    }
+  },
+  { flush: 'sync' },
+);
 
 const safeItemParseResults = computed(() =>
   items.value.map((row) => {
-    const raw = row.amountYuan.trim();
-    if (!raw) return { valid: false, cents: 0 };
-    try {
-      const cents = parseYuanToCents(raw);
-      return { valid: cents > 0, cents: cents > 0 ? cents : 0 };
-    } catch {
-      return { valid: false, cents: 0 };
-    }
+    const parsed = parseStrictNonNegativeYuanToCents(row.amountYuan, { allowZero: false });
+    return { valid: parsed.error === null, cents: parsed.error === null ? parsed.cents : 0 };
   }),
 );
 
@@ -145,14 +292,8 @@ const totalAmountFormatted = computed(() => formatCentsToYuan(totalAmountCents.v
 const totalAmountUpper = computed(() => centsToChineseUpper(totalAmountCents.value));
 
 const preBorrowedCents = computed(() => {
-  const raw = preBorrowedYuan.value.trim();
-  if (!raw) return 0;
-  try {
-    const cents = parseYuanToCents(raw);
-    return cents >= 0 ? cents : 0;
-  } catch {
-    return 0;
-  }
+  const parsed = parseStrictNonNegativeYuanToCents(preBorrowedYuan.value, { allowZero: true });
+  return parsed.error === null ? parsed.cents : 0;
 });
 
 const travelNetPayableCents = computed(() =>
@@ -163,6 +304,14 @@ const isNegativeTravelNet = computed(() => travelNetPayableCents.value < 0);
 
 const isLoanPayment = computed(
   () => paymentType.value === '员工借款',
+);
+
+const isVendorPayment = computed(
+  () => paymentType.value === '对公付款',
+);
+
+const requiresBankInfo = computed(
+  () => paymentMethod.value === 'bank_transfer' || paymentMethod.value === 'online_banking',
 );
 
 const availableCategories = computed(() => DEFAULT_CATEGORIES[activeType.value]);
@@ -194,6 +343,10 @@ function switchType(nextType: VoucherType): void {
 }
 
 function addItemRow(): void {
+  if (items.value.length >= MAX_VOUCHER_ITEMS) {
+    errorMsg.value = `单张单据最多添加 ${MAX_VOUCHER_ITEMS} 条费用明细`;
+    return;
+  }
   items.value.push(createEmptyItem(activeType.value));
 }
 
@@ -233,56 +386,61 @@ async function loadMyVouchers(): Promise<void> {
 }
 
 function populateFromVoucher(v: VoucherDTO): void {
-  editingId.value = v.id;
-  editingVersion.value = v.version;
-  activeType.value = v.type;
-  title.value = v.title;
-  department.value = v.department;
-  occurredDate.value = v.occurredDate;
+  hydratingForm = true;
+  try {
+    editingId.value = v.id;
+    editingVersion.value = v.version;
+    activeType.value = v.type;
+    title.value = v.title;
+    department.value = v.department;
+    occurredDate.value = v.occurredDate;
 
-  const fd = v.formData ?? {};
-  if (v.type === 'expense') {
-    actualClaimant.value = String(fd['actualClaimant'] ?? v.applicantName ?? '');
-    expenseRemark.value = String(fd['remark'] ?? '');
-  } else if (v.type === 'travel') {
-    actualTraveler.value = String(fd['actualTraveler'] ?? v.applicantName ?? '');
-    destination.value = String(fd['destination'] ?? '');
-    startDate.value = String(fd['startDate'] ?? v.occurredDate);
-    endDate.value = String(fd['endDate'] ?? v.occurredDate);
-    travelDays.value = fd['days'] !== undefined ? String(fd['days']) : '1';
-    travelReason.value = String(fd['reason'] ?? '');
-    relatedLoanVoucherId.value = String(fd['relatedLoanVoucherId'] ?? '');
-    const preCents = typeof fd['preBorrowedCents'] === 'number' ? fd['preBorrowedCents'] : 0;
-    preBorrowedYuan.value = `${Math.floor(preCents / 100)}.${String(preCents % 100).padStart(2, '0')}`;
-    travelRemark.value = String(fd['remark'] ?? '');
-  } else {
-    const rawPt = fd['paymentType'];
-    paymentType.value = rawPt === 'vendor_payment' || rawPt === '对公付款' ? '对公付款' : '员工借款';
-    payeeName.value = String(fd['payeeName'] ?? '');
-    const rawPm = fd['paymentMethod'];
-    paymentMethod.value =
-      rawPm === 'online_banking' || rawPm === 'cash' ? rawPm : 'bank_transfer';
-    bankName.value = String(fd['bankName'] ?? '');
-    bankAccount.value = String(fd['bankAccount'] ?? '');
-    expectedRepayDate.value = String(fd['expectedRepayDate'] ?? '');
-    paymentRemark.value = String(fd['remark'] ?? '');
+    const fd = v.formData ?? {};
+    if (v.type === 'expense') {
+      actualClaimant.value = String(fd['actualClaimant'] ?? v.applicantName ?? '');
+      expenseRemark.value = String(fd['remark'] ?? '');
+    } else if (v.type === 'travel') {
+      actualTraveler.value = String(fd['actualTraveler'] ?? v.applicantName ?? '');
+      destination.value = String(fd['destination'] ?? '');
+      startDate.value = String(fd['startDate'] ?? v.occurredDate);
+      endDate.value = String(fd['endDate'] ?? v.occurredDate);
+      travelDays.value = fd['days'] !== undefined ? String(fd['days']) : '1';
+      travelReason.value = String(fd['reason'] ?? '');
+      relatedLoanVoucherId.value = String(fd['relatedLoanVoucherId'] ?? '');
+      const preCents = typeof fd['preBorrowedCents'] === 'number' ? fd['preBorrowedCents'] : 0;
+      preBorrowedYuan.value = `${Math.floor(preCents / 100)}.${String(preCents % 100).padStart(2, '0')}`;
+      travelRemark.value = String(fd['remark'] ?? '');
+    } else {
+      const rawPt = fd['paymentType'];
+      paymentType.value = rawPt === 'vendor_payment' || rawPt === '对公付款' ? '对公付款' : '员工借款';
+      payeeName.value = String(fd['payeeName'] ?? '');
+      const rawPm = fd['paymentMethod'];
+      paymentMethod.value =
+        rawPm === 'online_banking' || rawPm === 'cash' ? rawPm : 'bank_transfer';
+      bankName.value = String(fd['bankName'] ?? '');
+      bankAccount.value = String(fd['bankAccount'] ?? '');
+      expectedRepayDate.value = String(fd['expectedRepayDate'] ?? '');
+      paymentRemark.value = String(fd['remark'] ?? '');
+    }
+
+    items.value =
+      v.items && v.items.length > 0
+        ? v.items.map((item) => ({
+            localId: nextLocalId('item'),
+            category: item.category,
+            description: item.description,
+            itemDate: item.itemDate,
+            quantity: item.quantity !== null && item.quantity !== undefined ? String(item.quantity) : '1',
+            amountYuan: `${Math.floor(item.amountCents / 100)}.${String(item.amountCents % 100).padStart(2, '0')}`,
+          }))
+        : [createEmptyItem(v.type)];
+
+    uploadedAttachments.value = v.attachments ?? [];
+    duplicateWarning.value = uploadedAttachments.value.some((a) => a.duplicateWarning);
+    clearQueuedAttachments();
+  } finally {
+    hydratingForm = false;
   }
-
-  items.value =
-    v.items && v.items.length > 0
-      ? v.items.map((item) => ({
-          localId: nextLocalId('item'),
-          category: item.category,
-          description: item.description,
-          itemDate: item.itemDate,
-          quantity: item.quantity !== null && item.quantity !== undefined ? String(item.quantity) : '1',
-          amountYuan: `${Math.floor(item.amountCents / 100)}.${String(item.amountCents % 100).padStart(2, '0')}`,
-        }))
-      : [createEmptyItem(v.type)];
-
-  uploadedAttachments.value = v.attachments ?? [];
-  duplicateWarning.value = uploadedAttachments.value.some((a) => a.duplicateWarning);
-  clearQueuedAttachments();
 }
 
 async function loadVoucherForEdit(id: string): Promise<void> {
@@ -300,42 +458,59 @@ async function loadVoucherForEdit(id: string): Promise<void> {
 }
 
 function resetForm(): void {
-  editingId.value = null;
-  editingVersion.value = null;
-  title.value = '';
-  department.value = '综合部';
-  occurredDate.value = todayDateStr();
-  actualClaimant.value = auth.user.value?.realName ?? '';
-  expenseRemark.value = '';
-  actualTraveler.value = auth.user.value?.realName ?? '';
-  destination.value = '';
-  startDate.value = todayDateStr();
-  endDate.value = todayDateStr();
-  travelDays.value = '1';
-  travelReason.value = '';
-  relatedLoanVoucherId.value = '';
-  preBorrowedYuan.value = '0.00';
-  travelRemark.value = '';
-  paymentType.value = '员工借款';
-  payeeName.value = '';
-  paymentMethod.value = 'bank_transfer';
-  bankName.value = '';
-  bankAccount.value = '';
-  expectedRepayDate.value = '';
-  paymentRemark.value = '';
-  items.value = [createEmptyItem(activeType.value)];
-  uploadedAttachments.value = [];
-  duplicateWarning.value = false;
-  clearQueuedAttachments();
-  if (route.query.edit) {
-    void router.replace({ path: '/vouchers/new' });
+  hydratingForm = true;
+  try {
+    editingId.value = null;
+    editingVersion.value = null;
+    title.value = '';
+    department.value = DEPARTMENT_OPTIONS[0];
+    occurredDate.value = getTodayDateString();
+    actualClaimant.value = auth.user.value?.realName ?? '';
+    expenseRemark.value = '';
+    actualTraveler.value = auth.user.value?.realName ?? '';
+    destination.value = '';
+    startDate.value = getTodayDateString();
+    endDate.value = getTodayDateString();
+    travelDays.value = '1';
+    travelReason.value = '';
+    relatedLoanVoucherId.value = '';
+    preBorrowedYuan.value = '0.00';
+    travelRemark.value = '';
+    paymentType.value = '员工借款';
+    payeeName.value = '';
+    paymentMethod.value = 'bank_transfer';
+    bankName.value = '';
+    bankAccount.value = '';
+    expectedRepayDate.value = '';
+    paymentRemark.value = '';
+    items.value = [createEmptyItem(activeType.value)];
+    uploadedAttachments.value = [];
+    duplicateWarning.value = false;
+    clearQueuedAttachments();
+    if (route.query.edit) {
+      void router.replace({ path: '/vouchers/new' });
+    }
+  } finally {
+    hydratingForm = false;
   }
 }
 
 async function processIncomingFiles(files: File[]): Promise<void> {
   if (files.length === 0) return;
-  compressing.value = true;
   errorMsg.value = '';
+  const currentTotal = uploadedAttachments.value.length + queuedAttachments.value.length;
+  if (currentTotal + files.length > MAX_VOUCHER_ATTACHMENTS) {
+    errorMsg.value = `单张单据最多上传 ${MAX_VOUCHER_ATTACHMENTS} 个附件`;
+    return;
+  }
+  for (const file of files) {
+    const fileErr = validateAttachmentFileMeta(file);
+    if (fileErr) {
+      errorMsg.value = fileErr;
+      return;
+    }
+  }
+  compressing.value = true;
   try {
     for (const file of files) {
       if (isPdfFile(file)) {
@@ -441,12 +616,29 @@ function buildValidatedPayload(): {
     errorMsg.value = '请填写报销或付款事由';
     return null;
   }
-  if (!department.value.trim()) {
-    errorMsg.value = '请填写所属部门';
+  if (title.value.trim().length > FIELD_MAX_LENGTH.title) {
+    errorMsg.value = `事由摘要不能超过 ${FIELD_MAX_LENGTH.title} 字`;
     return null;
   }
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(occurredDate.value)) {
-    errorMsg.value = '发生日期格式须为 YYYY-MM-DD';
+  if (!department.value.trim()) {
+    errorMsg.value = '请选择所属部门';
+    return null;
+  }
+  const today = getTodayDateString();
+  todayDate.value = today;
+
+  if (occurredDateInputRef.value?.validity?.badInput) {
+    errorMsg.value = '发生日期不是有效的年月日（需为 YYYY-MM-DD）';
+    return null;
+  }
+  const occurredErr = validateHistoricalDate(occurredDate.value, '发生日期', today);
+  if (occurredErr) {
+    errorMsg.value = occurredErr;
+    return null;
+  }
+
+  if (items.value.length > MAX_VOUCHER_ITEMS) {
+    errorMsg.value = `单张单据最多包含 ${MAX_VOUCHER_ITEMS} 条费用明细`;
     return null;
   }
 
@@ -457,59 +649,193 @@ function buildValidatedPayload(): {
       errorMsg.value = `第 ${i + 1} 条明细的类别和摘要说明不能为空`;
       return null;
     }
-    let cents = 0;
-    try {
-      cents = parseYuanToCents(row.amountYuan.trim());
-    } catch {
-      cents = 0;
+    if (row.category.trim().length > FIELD_MAX_LENGTH.itemCategory) {
+      errorMsg.value = `第 ${i + 1} 条明细类别不能超过 ${FIELD_MAX_LENGTH.itemCategory} 字`;
+      return null;
     }
-    if (cents <= 0) {
-      errorMsg.value = `第 ${i + 1} 条明细金额必须大于 0`;
+    if (row.description.trim().length > FIELD_MAX_LENGTH.itemDescription) {
+      errorMsg.value = `第 ${i + 1} 条明细摘要不能超过 ${FIELD_MAX_LENGTH.itemDescription} 字`;
+      return null;
+    }
+    const itemDateValue = (row.itemDate || occurredDate.value).trim();
+    const itemDateErr = validateHistoricalDate(
+      itemDateValue,
+      `第 ${i + 1} 条明细的发生日期`,
+      today,
+    );
+    if (itemDateErr) {
+      errorMsg.value = itemDateErr;
+      return null;
+    }
+    const parsedAmount = parseStrictNonNegativeYuanToCents(row.amountYuan, {
+      allowZero: false,
+      label: `第 ${i + 1} 条明细金额`,
+    });
+    if (parsedAmount.error) {
+      errorMsg.value = parsedAmount.error;
       return null;
     }
     const qtyNum = Number(row.quantity);
     parsedItems.push({
       category: row.category.trim(),
       description: row.description.trim(),
-      itemDate: row.itemDate || occurredDate.value,
+      itemDate: itemDateValue,
       quantity: Number.isFinite(qtyNum) && qtyNum > 0 ? qtyNum : undefined,
-      amountCents: cents,
+      amountCents: parsedAmount.cents,
     });
   }
 
   let formData: Record<string, unknown> = {};
   if (activeType.value === 'expense') {
+    const claimant = actualClaimant.value.trim() || auth.user.value?.realName || '';
+    if (claimant.length > FIELD_MAX_LENGTH.personName) {
+      errorMsg.value = `实际报销人不能超过 ${FIELD_MAX_LENGTH.personName} 字`;
+      return null;
+    }
+    if (expenseRemark.value.trim().length > FIELD_MAX_LENGTH.remark) {
+      errorMsg.value = `报销备注不能超过 ${FIELD_MAX_LENGTH.remark} 字`;
+      return null;
+    }
     formData = {
-      actualClaimant: actualClaimant.value.trim() || auth.user.value?.realName || '',
+      actualClaimant: claimant,
       attachmentCount: uploadedAttachments.value.length + queuedAttachments.value.length,
       remark: expenseRemark.value.trim(),
     };
   } else if (activeType.value === 'travel') {
-    const daysNum = Number(travelDays.value);
+    if (startDateInputRef.value?.validity?.badInput) {
+      errorMsg.value = '出发日期不是有效的年月日（需为 YYYY-MM-DD）';
+      return null;
+    }
+    if (endDateInputRef.value?.validity?.badInput) {
+      errorMsg.value = '返回日期不是有效的年月日（需为 YYYY-MM-DD）';
+      return null;
+    }
+    const startTrimmed = startDate.value.trim();
+    const endTrimmed = endDate.value.trim();
+    if (startTrimmed) {
+      const startErr = validateHistoricalDate(startTrimmed, '出发日期', today);
+      if (startErr) {
+        errorMsg.value = startErr;
+        return null;
+      }
+    }
+    if (endTrimmed) {
+      const endErr = validateHistoricalDate(endTrimmed, '返回日期', today);
+      if (endErr) {
+        errorMsg.value = endErr;
+        return null;
+      }
+    }
+    const travelRangeErr = validateDateRange(startTrimmed, endTrimmed, {
+      from: '出发日期',
+      to: '返回日期',
+    });
+    if (travelRangeErr) {
+      errorMsg.value = travelRangeErr;
+      return null;
+    }
+    const parsedPreBorrowed = parseStrictNonNegativeYuanToCents(preBorrowedYuan.value, {
+      allowZero: true,
+      label: '预借旅费',
+    });
+    if (parsedPreBorrowed.error) {
+      errorMsg.value = parsedPreBorrowed.error;
+      return null;
+    }
+    const daysCheck = validateTravelDays(travelDays.value);
+    if (daysCheck.error) {
+      errorMsg.value = daysCheck.error;
+      return null;
+    }
+    const traveler = actualTraveler.value.trim() || auth.user.value?.realName || '';
+    if (traveler.length > FIELD_MAX_LENGTH.personName) {
+      errorMsg.value = `实际出差人不能超过 ${FIELD_MAX_LENGTH.personName} 字`;
+      return null;
+    }
+    if (destination.value.trim().length > FIELD_MAX_LENGTH.destination) {
+      errorMsg.value = `出差地点不能超过 ${FIELD_MAX_LENGTH.destination} 字`;
+      return null;
+    }
+    if (travelReason.value.trim().length > FIELD_MAX_LENGTH.travelReason) {
+      errorMsg.value = `出差事由说明不能超过 ${FIELD_MAX_LENGTH.travelReason} 字`;
+      return null;
+    }
+    if (travelRemark.value.trim().length > FIELD_MAX_LENGTH.remark) {
+      errorMsg.value = `差旅备注不能超过 ${FIELD_MAX_LENGTH.remark} 字`;
+      return null;
+    }
     formData = {
-      actualTraveler: actualTraveler.value.trim() || auth.user.value?.realName || '',
+      actualTraveler: traveler,
       destination: destination.value.trim(),
-      startDate: startDate.value,
-      endDate: endDate.value,
-      days: Number.isFinite(daysNum) && daysNum > 0 ? daysNum : 1,
+      startDate: startTrimmed,
+      endDate: endTrimmed,
+      days: daysCheck.days,
       reason: travelReason.value.trim(),
-      preBorrowedCents: preBorrowedCents.value,
+      preBorrowedCents: parsedPreBorrowed.cents,
       relatedLoanVoucherId: relatedLoanVoucherId.value || null,
-      netPayableCents: travelNetPayableCents.value,
+      netPayableCents: computeTravelNetPayable(totalAmountCents.value, parsedPreBorrowed.cents),
       attachmentCount: uploadedAttachments.value.length + queuedAttachments.value.length,
       remark: travelRemark.value.trim(),
     };
   } else {
-    if (isLoanPayment.value && !expectedRepayDate.value.trim()) {
-      errorMsg.value = '「员工借款」单据必须填写预计归还/冲账日期';
+    const trimmedPayee = payeeName.value.trim();
+    const trimmedBankName = bankName.value.trim();
+    const trimmedBankAccount = bankAccount.value.trim();
+    const normalizedBankAccount = trimmedBankAccount ? normalizeBankAccount(trimmedBankAccount) : '';
+
+    if (isVendorPayment.value && !trimmedPayee) {
+      errorMsg.value = '对公付款单据必须填写收款人/单位名称';
+      return null;
+    }
+    if (trimmedPayee.length > FIELD_MAX_LENGTH.payeeName) {
+      errorMsg.value = `收款人/单位名称不能超过 ${FIELD_MAX_LENGTH.payeeName} 字`;
+      return null;
+    }
+    if (requiresBankInfo.value && !trimmedBankName) {
+      errorMsg.value = '对公转账/网银支付必须填写开户银行';
+      return null;
+    }
+    if (trimmedBankName.length > FIELD_MAX_LENGTH.bankName) {
+      errorMsg.value = `开户银行不能超过 ${FIELD_MAX_LENGTH.bankName} 字`;
+      return null;
+    }
+    if (requiresBankInfo.value && !trimmedBankAccount) {
+      errorMsg.value = '对公转账/网银支付必须填写银行账号';
+      return null;
+    }
+    if (trimmedBankAccount) {
+      const bankErr = validateBankAccount(trimmedBankAccount);
+      if (bankErr) {
+        errorMsg.value = bankErr;
+        return null;
+      }
+    }
+    if (isLoanPayment.value) {
+      if (repayDateInputRef.value?.validity?.badInput) {
+        errorMsg.value = '预计归还/冲账日期不是有效的年月日（需为 YYYY-MM-DD）';
+        return null;
+      }
+      const repayTrimmed = expectedRepayDate.value.trim();
+      if (!repayTrimmed) {
+        errorMsg.value = '「员工借款」单据必须填写预计归还/冲账日期';
+        return null;
+      }
+      const repayErr = validateExpectedRepayDate(repayTrimmed, occurredDate.value, today);
+      if (repayErr) {
+        errorMsg.value = repayErr;
+        return null;
+      }
+    }
+    if (paymentRemark.value.trim().length > FIELD_MAX_LENGTH.remark) {
+      errorMsg.value = `付款备注不能超过 ${FIELD_MAX_LENGTH.remark} 字`;
       return null;
     }
     formData = {
       paymentType: paymentType.value,
-      payeeName: payeeName.value.trim(),
+      payeeName: trimmedPayee,
       paymentMethod: paymentMethod.value,
-      bankName: bankName.value.trim(),
-      bankAccount: bankAccount.value.trim(),
+      bankName: trimmedBankName,
+      bankAccount: normalizedBankAccount,
       expectedRepayDate: isLoanPayment.value ? expectedRepayDate.value.trim() : '',
       remark: paymentRemark.value.trim(),
     };
@@ -648,6 +974,8 @@ watch(
 );
 
 onMounted(() => {
+  window.addEventListener('focus', refreshTodayDate);
+  document.addEventListener('visibilitychange', handleVisibilityChange);
   if (!actualClaimant.value && auth.user.value?.realName) {
     actualClaimant.value = auth.user.value.realName;
   }
@@ -659,6 +987,8 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  window.removeEventListener('focus', refreshTodayDate);
+  document.removeEventListener('visibilitychange', handleVisibilityChange);
   clearQueuedAttachments();
 });
 </script>
@@ -738,6 +1068,7 @@ onUnmounted(() => {
           <input
             v-model="title"
             type="text"
+            :maxlength="FIELD_MAX_LENGTH.title"
             data-testid="field-title"
             placeholder="例如：12 月办公耗材采购 / 杭州客户拜访"
             class="field-input w-full px-3 py-2 text-sm border border-surface-border rounded-sm bg-white"
@@ -746,20 +1077,26 @@ onUnmounted(() => {
         <label class="block space-y-1">
           <span class="block text-xs font-medium text-slate-700">发生日期 *</span>
           <input
+            ref="occurredDateInputRef"
             v-model="occurredDate"
             type="date"
+            :min="minDate"
+            :max="todayDate"
             data-testid="field-occurred-date"
             class="field-input w-full px-3 py-2 text-sm border border-surface-border rounded-sm bg-white"
           />
         </label>
         <label class="block space-y-1">
           <span class="block text-xs font-medium text-slate-700">所属部门 *</span>
-          <input
+          <select
             v-model="department"
-            type="text"
             data-testid="field-department"
             class="field-input w-full px-3 py-2 text-sm border border-surface-border rounded-sm bg-white"
-          />
+          >
+            <option v-for="dept in departmentOptions" :key="dept" :value="dept">
+              {{ dept }}
+            </option>
+          </select>
         </label>
 
         <!-- Expense specific -->
@@ -769,6 +1106,7 @@ onUnmounted(() => {
             <input
               v-model="actualClaimant"
               type="text"
+              :maxlength="FIELD_MAX_LENGTH.personName"
               data-testid="field-actual-claimant"
               class="field-input w-full px-3 py-2 text-sm border border-surface-border rounded-sm bg-white"
             />
@@ -778,6 +1116,7 @@ onUnmounted(() => {
             <input
               v-model="expenseRemark"
               type="text"
+              :maxlength="FIELD_MAX_LENGTH.remark"
               placeholder="选填补充说明"
               class="field-input w-full px-3 py-2 text-sm border border-surface-border rounded-sm bg-white"
             />
@@ -791,6 +1130,7 @@ onUnmounted(() => {
             <input
               v-model="actualTraveler"
               type="text"
+              :maxlength="FIELD_MAX_LENGTH.personName"
               data-testid="field-actual-traveler"
               class="field-input w-full px-3 py-2 text-sm border border-surface-border rounded-sm bg-white"
             />
@@ -800,6 +1140,7 @@ onUnmounted(() => {
             <input
               v-model="destination"
               type="text"
+              :maxlength="FIELD_MAX_LENGTH.destination"
               placeholder="例如：上海 / 杭州"
               class="field-input w-full px-3 py-2 text-sm border border-surface-border rounded-sm bg-white"
             />
@@ -807,27 +1148,39 @@ onUnmounted(() => {
           <label class="block space-y-1">
             <span class="block text-xs font-medium text-slate-700">出发日期</span>
             <input
+              ref="startDateInputRef"
               v-model="startDate"
               type="date"
+              :min="minDate"
+              :max="travelStartMaxDate"
+              data-testid="field-travel-start-date"
               class="field-input w-full px-3 py-2 text-sm border border-surface-border rounded-sm bg-white"
             />
           </label>
           <label class="block space-y-1">
             <span class="block text-xs font-medium text-slate-700">返回日期</span>
             <input
+              ref="endDateInputRef"
               v-model="endDate"
               type="date"
+              :min="travelEndMinDate"
+              :max="todayDate"
+              data-testid="field-travel-end-date"
               class="field-input w-full px-3 py-2 text-sm border border-surface-border rounded-sm bg-white"
             />
           </label>
           <label class="block space-y-1">
-            <span class="block text-xs font-medium text-slate-700">出差天数</span>
+            <span class="block text-xs font-medium text-slate-700">出差天数（0.5 步长）</span>
             <input
-              v-model="travelDays"
-              type="number"
-              min="1"
-              step="0.5"
+              :value="travelDays"
+              type="text"
+              inputmode="decimal"
+              autocomplete="off"
+              placeholder="1"
+              data-testid="field-travel-days"
               class="field-input w-full px-3 py-2 text-sm border border-surface-border rounded-sm bg-white tabular-nums"
+              @keydown="handleTravelDaysKeydown"
+              @input="handleTravelDaysInput"
             />
           </label>
           <label class="sm:col-span-2 block space-y-1">
@@ -847,11 +1200,16 @@ onUnmounted(() => {
           <label class="block space-y-1">
             <span class="block text-xs font-medium text-slate-700">预借旅费（元）</span>
             <input
-              v-model="preBorrowedYuan"
+              :value="preBorrowedYuan"
               type="text"
               inputmode="decimal"
+              autocomplete="off"
+              placeholder="0.00"
               data-testid="field-pre-borrowed"
               class="field-input w-full px-3 py-2 text-sm border border-surface-border rounded-sm bg-white tabular-nums"
+              @keydown="handleMoneyKeydown"
+              @input="handlePreBorrowedInput"
+              @blur="handlePreBorrowedBlur"
             />
           </label>
           <label class="sm:col-span-2 block space-y-1">
@@ -859,6 +1217,7 @@ onUnmounted(() => {
             <input
               v-model="travelReason"
               type="text"
+              :maxlength="FIELD_MAX_LENGTH.travelReason"
               data-testid="field-travel-reason"
               placeholder="选填，默认同步事由摘要"
               class="field-input w-full px-3 py-2 text-sm border border-surface-border rounded-sm bg-white"
@@ -869,6 +1228,7 @@ onUnmounted(() => {
             <input
               v-model="travelRemark"
               type="text"
+              :maxlength="FIELD_MAX_LENGTH.remark"
               data-testid="field-travel-remark"
               placeholder="选填补充说明"
               class="field-input w-full px-3 py-2 text-sm border border-surface-border rounded-sm bg-white"
@@ -890,11 +1250,15 @@ onUnmounted(() => {
             </select>
           </label>
           <label class="block space-y-1">
-            <span class="block text-xs font-medium text-slate-700">收款人 / 单位名称</span>
+            <span class="block text-xs font-medium text-slate-700">
+              收款人 / 单位名称{{ isVendorPayment ? ' *' : '' }}
+            </span>
             <input
               v-model="payeeName"
               type="text"
-              placeholder="例如：张敏 / 某供应商公司"
+              :maxlength="FIELD_MAX_LENGTH.payeeName"
+              data-testid="field-payee-name"
+              :placeholder="isVendorPayment ? '必填：收款单位或收款人全称' : '例如：张敏 / 某供应商公司'"
               class="field-input w-full px-3 py-2 text-sm border border-surface-border rounded-sm bg-white"
             />
           </label>
@@ -902,6 +1266,7 @@ onUnmounted(() => {
             <span class="block text-xs font-medium text-slate-700">付款方式</span>
             <select
               v-model="paymentMethod"
+              data-testid="field-payment-method"
               class="field-input w-full px-3 py-2 text-sm border border-surface-border rounded-sm bg-white"
             >
               <option value="bank_transfer">对公转账</option>
@@ -912,28 +1277,43 @@ onUnmounted(() => {
           <label v-if="isLoanPayment" class="block space-y-1">
             <span class="block text-xs font-medium text-slate-700">预计归还 / 冲账日期 *</span>
             <input
+              ref="repayDateInputRef"
               v-model="expectedRepayDate"
               type="date"
+              :min="repayMinDate"
+              :max="maxRepayDate"
               data-testid="field-expected-repay-date"
               class="field-input w-full px-3 py-2 text-sm border border-surface-border rounded-sm bg-white"
             />
           </label>
           <label class="block space-y-1">
-            <span class="block text-xs font-medium text-slate-700">开户银行</span>
+            <span class="block text-xs font-medium text-slate-700">
+              开户银行{{ requiresBankInfo ? ' *' : '' }}
+            </span>
             <input
               v-model="bankName"
               type="text"
-              placeholder="选填"
+              :maxlength="FIELD_MAX_LENGTH.bankName"
+              data-testid="field-bank-name"
+              :placeholder="requiresBankInfo ? '必填：如招商银行高新支行' : '选填'"
               class="field-input w-full px-3 py-2 text-sm border border-surface-border rounded-sm bg-white"
             />
           </label>
           <label class="block space-y-1">
-            <span class="block text-xs font-medium text-slate-700">银行账号</span>
+            <span class="block text-xs font-medium text-slate-700">
+              银行账号{{ requiresBankInfo ? ' *' : '' }}
+            </span>
             <input
-              v-model="bankAccount"
+              :value="bankAccount"
               type="text"
-              placeholder="选填"
+              inputmode="numeric"
+              autocomplete="off"
+              data-testid="field-bank-account"
+              :placeholder="requiresBankInfo ? '必填：8–30 位数字（可用空格分隔）' : '选填：8–30 位数字'"
               class="field-input w-full px-3 py-2 text-sm border border-surface-border rounded-sm bg-white font-mono"
+              @keydown="handleBankAccountKeydown"
+              @input="handleBankAccountInput"
+              @blur="handleBankAccountBlur"
             />
           </label>
           <label class="sm:col-span-2 block space-y-1">
@@ -941,6 +1321,7 @@ onUnmounted(() => {
             <input
               v-model="paymentRemark"
               type="text"
+              :maxlength="FIELD_MAX_LENGTH.remark"
               data-testid="field-payment-remark"
               placeholder="选填补充说明"
               class="field-input w-full px-3 py-2 text-sm border border-surface-border rounded-sm bg-white"
@@ -956,7 +1337,8 @@ onUnmounted(() => {
           <button
             type="button"
             data-testid="add-item-btn"
-            class="min-h-[44px] px-3 py-1.5 text-xs font-medium text-brand bg-brand-light hover:bg-sky-100 border border-sky-200 rounded-sm"
+            :disabled="items.length >= MAX_VOUCHER_ITEMS"
+            class="min-h-[44px] px-3 py-1.5 text-xs font-medium text-brand bg-brand-light hover:bg-sky-100 border border-sky-200 rounded-sm disabled:opacity-50"
             @click="addItemRow"
           >
             + 添加明细行
@@ -975,6 +1357,7 @@ onUnmounted(() => {
                 v-model="row.category"
                 :list="`cat-list-${activeType}`"
                 type="text"
+                :maxlength="FIELD_MAX_LENGTH.itemCategory"
                 class="w-full px-2.5 py-1.5 text-xs border border-surface-border rounded-sm bg-white"
               />
             </label>
@@ -984,6 +1367,7 @@ onUnmounted(() => {
                 v-model="row.description"
                 :data-testid="`item-desc-${idx}`"
                 type="text"
+                :maxlength="FIELD_MAX_LENGTH.itemDescription"
                 placeholder="具体事由说明"
                 class="w-full px-2.5 py-1.5 text-xs border border-surface-border rounded-sm bg-white"
               />
@@ -993,18 +1377,25 @@ onUnmounted(() => {
               <input
                 v-model="row.itemDate"
                 type="date"
+                :min="minDate"
+                :max="todayDate"
+                :data-testid="`item-date-${idx}`"
                 class="w-full px-2 py-1.5 text-xs border border-surface-border rounded-sm bg-white"
               />
             </label>
             <label class="sm:col-span-2 block space-y-1">
               <span class="block text-[11px] text-slate-600">金额（元）*</span>
               <input
-                v-model="row.amountYuan"
+                :value="row.amountYuan"
                 :data-testid="`item-amount-${idx}`"
                 type="text"
                 inputmode="decimal"
+                autocomplete="off"
                 placeholder="0.00"
                 class="w-full px-2.5 py-1.5 text-xs border border-surface-border rounded-sm bg-white tabular-nums font-medium"
+                @keydown="handleMoneyKeydown"
+                @input="handleItemAmountInput(row, $event)"
+                @blur="handleItemAmountBlur(row)"
               />
             </label>
             <div class="sm:col-span-1 flex justify-end">

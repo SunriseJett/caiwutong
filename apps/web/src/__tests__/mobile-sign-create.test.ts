@@ -314,6 +314,44 @@ describe('Task 9: Image compression, SignaturePad, VoucherCreateView, BossSignLi
     const emitted = wrapper.emitted('confirm');
     expect(emitted).toBeTruthy();
     expect(emitted?.[0]?.[0]).toMatch(/^data:image\/png;base64,/);
+    expect(wrapper.find('[data-testid="sig-last-card"]').exists()).toBe(false);
+  });
+
+  it('SignaturePad supports applying and clearing the boss last signature', async () => {
+    mock2dCanvasEnvironment();
+
+    const wrapper = mount(SignaturePad, {
+      props: {
+        open: true,
+        lastSignatureDataUrl: 'data:image/png;base64,TEST',
+        lastSignatureHint: '上次签于 12-18 19:00 · FK-20261218-001',
+      },
+    });
+    await flushPromises();
+
+    const lastCard = wrapper.find('[data-testid="sig-last-card"]');
+    const confirmBtn = wrapper.find('[data-testid="sig-confirm-btn"]');
+    expect(lastCard.exists()).toBe(true);
+    expect(lastCard.text()).toContain('上次签于 12-18 19:00 · FK-20261218-001');
+    expect((confirmBtn.element as HTMLButtonElement).disabled).toBe(true);
+    expect(wrapper.find('[data-testid="sig-last-preview"]').exists()).toBe(false);
+
+    // Apply last signature
+    const useLastBtn = wrapper.find('[data-testid="sig-use-last-btn"]');
+    await useLastBtn.trigger('click');
+    expect(wrapper.find('[data-testid="sig-last-preview"]').exists()).toBe(true);
+    expect(useLastBtn.attributes('aria-pressed')).toBe('true');
+    expect((confirmBtn.element as HTMLButtonElement).disabled).toBe(false);
+
+    // Confirm emits the exact reused PNG Data URL
+    await confirmBtn.trigger('click');
+    expect(wrapper.emitted('confirm')?.[0]?.[0]).toBe('data:image/png;base64,TEST');
+
+    // Clear ("重写") exits last-signature preview mode and disables confirm again
+    await wrapper.find('[data-testid="sig-clear-btn"]').trigger('click');
+    expect(wrapper.find('[data-testid="sig-last-preview"]').exists()).toBe(false);
+    expect(useLastBtn.attributes('aria-pressed')).toBe('false');
+    expect((confirmBtn.element as HTMLButtonElement).disabled).toBe(true);
   });
 
   it('VoucherCreateView switches 3 types, computes live Chinese uppercase, travel negative net refund, and submits with attachment duplicate warning', async () => {
@@ -615,6 +653,9 @@ describe('Task 9: Image compression, SignaturePad, VoucherCreateView, BossSignLi
       if (url === '/api/vouchers/v-boss-1/signature') {
         return new Response(new Blob(['png'], { type: 'image/png' }), { status: 200 });
       }
+      if (url === '/api/me/last-signature') {
+        return jsonResponse({ lastSignature: null });
+      }
       if (url === '/api/vouchers/v-boss-1/boss-sign' && method === 'POST') {
         bossSignAttempts += 1;
         const body = JSON.parse(String(init?.body || '{}'));
@@ -870,6 +911,9 @@ describe('Task 9: Image compression, SignaturePad, VoucherCreateView, BossSignLi
     await wrapper.get('[data-testid="type-tab-payment"]').trigger('click');
     await wrapper.get('[data-testid="field-title"]').setValue('季度宽带续费');
     await wrapper.get('[data-testid="field-payment-type"]').setValue('对公付款');
+    await wrapper.get('[data-testid="field-payee-name"]').setValue('中国电信某分公司');
+    await wrapper.get('[data-testid="field-bank-name"]').setValue('招商银行高新支行');
+    await wrapper.get('[data-testid="field-bank-account"]').setValue('6222 0210 0111 1234');
     await wrapper.get('[data-testid="field-payment-remark"]').setValue('对公专票随单寄送');
     await wrapper.get('[data-testid="item-desc-0"]').setValue('宽带服务费');
     await wrapper.get('[data-testid="item-amount-0"]').setValue('1200.00');
@@ -878,6 +922,455 @@ describe('Task 9: Image compression, SignaturePad, VoucherCreateView, BossSignLi
 
     expect(submittedPayloads[1]?.formData).toMatchObject({
       remark: '对公专票随单寄送',
+      bankAccount: '6222021001111234',
     });
+  });
+
+  it('VoucherCreateView enforces min/max date bounds and blocks invalid dates before POST', async () => {
+    const hrUser = makeUser({ roles: ['hr'] });
+    const postUrls: string[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url === '/api/auth/session') {
+        return jsonResponse({ authenticated: true, user: hrUser, canRefresh: true });
+      }
+      if (url === '/api/settings') return jsonResponse(makeSettings());
+      if (url.startsWith('/api/vouchers?')) {
+        return jsonResponse({ items: [], total: 0, statusCounts: {} });
+      }
+      if (url === '/api/vouchers' && method === 'POST') {
+        postUrls.push(url);
+        return jsonResponse(
+          {
+            voucher: makeVoucher({
+              id: 'v-loan-ok',
+              voucherNo: 'FK-20261219-001',
+              type: 'payment',
+              status: 'draft',
+            }),
+          },
+          201,
+        );
+      }
+      return jsonResponse({}, 404);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const auth = useAuthStore();
+    await auth.initAuth();
+
+    const router = createAppRouter(createMemoryHistory());
+    await router.push('/vouchers/new');
+    await router.isReady();
+
+    const wrapper = mount(VoucherCreateView, {
+      global: { plugins: [router] },
+    });
+    await flushPromises();
+
+    const { getMaxRepayDateString, getTodayDateString } = await import('@caiwutong/shared');
+    const today = getTodayDateString();
+    const maxRepay = getMaxRepayDateString();
+
+    const occurredInput = wrapper.get('[data-testid="field-occurred-date"]');
+    const itemDateInput = wrapper.get('[data-testid="item-date-0"]');
+    expect(occurredInput.attributes('min')).toBe('2018-01-01');
+    expect(occurredInput.attributes('max')).toBe(today);
+    expect(itemDateInput.attributes('min')).toBe('2018-01-01');
+    expect(itemDateInput.attributes('max')).toBe(today);
+
+    // Fill basic required fields
+    await wrapper.get('[data-testid="field-title"]').setValue('日期校验单据');
+    await wrapper.get('[data-testid="item-desc-0"]').setValue('费用明细');
+    await wrapper.get('[data-testid="item-amount-0"]').setValue('100.00');
+
+    const setDateBypassingClamp = async (
+      input: ReturnType<typeof wrapper.get>,
+      value: string,
+    ) => {
+      const el = input.element as HTMLInputElement;
+      const prevMin = el.getAttribute('min');
+      const prevMax = el.getAttribute('max');
+      el.removeAttribute('min');
+      el.removeAttribute('max');
+      el.value = value;
+      await input.trigger('input');
+      await input.trigger('change');
+      if (prevMin !== null) el.setAttribute('min', prevMin);
+      if (prevMax !== null) el.setAttribute('max', prevMax);
+    };
+
+    // Before 2018
+    await setDateBypassingClamp(occurredInput, '2017-12-31');
+    await wrapper.get('[data-testid="save-draft-btn"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.text()).toContain('2018-01-01');
+    expect(postUrls).toHaveLength(0);
+
+    // Future occurredDate
+    await setDateBypassingClamp(occurredInput, '2099-01-01');
+    await wrapper.get('[data-testid="save-draft-btn"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.text()).toContain('不能晚于今天');
+    expect(postUrls).toHaveLength(0);
+
+    // Restore valid occurredDate, test travel startDate > endDate
+    await setDateBypassingClamp(occurredInput, today);
+    await wrapper.get('[data-testid="type-tab-travel"]').trigger('click');
+    const startInput = wrapper.get('[data-testid="field-travel-start-date"]');
+    const endInput = wrapper.get('[data-testid="field-travel-end-date"]');
+    expect(startInput.attributes('min')).toBe('2018-01-01');
+    expect(endInput.attributes('max')).toBe(today);
+
+    await setDateBypassingClamp(startInput, '2026-12-15');
+    await setDateBypassingClamp(endInput, '2026-12-10');
+    expect(startInput.attributes('max')).toBe('2026-12-10');
+    expect(endInput.attributes('min')).toBe('2026-12-15');
+    await wrapper.get('[data-testid="save-draft-btn"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.text()).toContain('出发日期不能晚于返回日期');
+    expect(postUrls).toHaveLength(0);
+
+    // Switch to loan payment: test repayDate bounds (use cash so bank info is optional)
+    await wrapper.get('[data-testid="type-tab-payment"]').trigger('click');
+    await wrapper.get('[data-testid="field-payment-type"]').setValue('员工借款');
+    await wrapper.get('[data-testid="field-payment-method"]').setValue('cash');
+    const repayInput = wrapper.get('[data-testid="field-expected-repay-date"]');
+    expect(repayInput.attributes('min')).toBe(today);
+    expect(repayInput.attributes('max')).toBe(maxRepay);
+
+    // Repay date before occurredDate
+    await setDateBypassingClamp(occurredInput, '2026-12-15');
+    await setDateBypassingClamp(repayInput, '2026-12-10');
+    await wrapper.get('[data-testid="save-draft-btn"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.text()).toContain('不能早于发生日期');
+    expect(postUrls).toHaveLength(0);
+
+    // Repay date more than 3 years ahead
+    await setDateBypassingClamp(repayInput, '2099-01-01');
+    await wrapper.get('[data-testid="save-draft-btn"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.text()).toContain(maxRepay);
+    expect(postUrls).toHaveLength(0);
+
+    // Valid future repay date submits POST
+    await setDateBypassingClamp(repayInput, maxRepay);
+    await wrapper.get('[data-testid="save-draft-btn"]').trigger('click');
+    await flushPromises();
+    expect(postUrls).toHaveLength(1);
+  });
+
+  it('VoucherCreateView renders preset department select options and preserves legacy department when editing', async () => {
+    const hrUser = makeUser({ roles: ['hr'] });
+    const legacyVoucher = makeVoucher({
+      id: 'v-legacy-dept',
+      department: '行政人事部',
+      status: 'draft',
+    });
+    const savedBodies: Array<Record<string, unknown>> = [];
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url === '/api/auth/session') {
+        return jsonResponse({ authenticated: true, user: hrUser, canRefresh: true });
+      }
+      if (url === '/api/settings') return jsonResponse(makeSettings());
+      if (url === '/api/vouchers/v-legacy-dept' && method === 'GET') {
+        return jsonResponse({ voucher: legacyVoucher });
+      }
+      if (url.startsWith('/api/vouchers?')) {
+        return jsonResponse({ items: [], total: 0, statusCounts: {} });
+      }
+      if (url === '/api/vouchers' && method === 'POST') {
+        savedBodies.push(JSON.parse(String(init?.body ?? '{}')));
+        return jsonResponse(
+          { voucher: makeVoucher({ id: 'v-new-dept', department: '研发部', status: 'draft' }) },
+          201,
+        );
+      }
+      return jsonResponse({}, 404);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const auth = useAuthStore();
+    await auth.initAuth();
+
+    const router = createAppRouter(createMemoryHistory());
+    await router.push('/vouchers/new');
+    await router.isReady();
+
+    const wrapper = mount(VoucherCreateView, {
+      global: { plugins: [router] },
+    });
+    await flushPromises();
+
+    const deptSelect = wrapper.get('[data-testid="field-department"]');
+    expect(deptSelect.element.tagName).toBe('SELECT');
+    expect((deptSelect.element as HTMLSelectElement).value).toBe('人事部');
+    expect(deptSelect.findAll('option').map((o) => o.text())).toEqual([
+      '人事部',
+      '行政部',
+      '财务部',
+      '研发部',
+    ]);
+
+    await deptSelect.setValue('研发部');
+    await wrapper.get('[data-testid="field-title"]').setValue('部门下拉测试');
+    await wrapper.get('[data-testid="item-desc-0"]').setValue('测试明细');
+    await wrapper.get('[data-testid="item-amount-0"]').setValue('88.00');
+    await wrapper.get('[data-testid="save-draft-btn"]').trigger('click');
+    await flushPromises();
+    expect(savedBodies[0]?.department).toBe('研发部');
+
+    // Editing a legacy voucher whose department is outside presets keeps the legacy value selectable
+    await router.push('/vouchers/new?edit=v-legacy-dept');
+    await flushPromises();
+    const editDeptSelect = wrapper.get('[data-testid="field-department"]');
+    expect((editDeptSelect.element as HTMLSelectElement).value).toBe('行政人事部');
+    expect(editDeptSelect.findAll('option').map((o) => o.text())).toEqual([
+      '行政人事部',
+      '人事部',
+      '行政部',
+      '财务部',
+      '研发部',
+    ]);
+  });
+
+  it('VoucherCreateView sanitizes non-negative yuan inputs, formats on blur, and validates travel days', async () => {
+    const hrUser = makeUser({ roles: ['hr'] });
+    const postUrls: string[] = [];
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url === '/api/auth/session') {
+        return jsonResponse({ authenticated: true, user: hrUser, canRefresh: true });
+      }
+      if (url === '/api/settings') return jsonResponse(makeSettings());
+      if (url.startsWith('/api/vouchers?')) {
+        return jsonResponse({ items: [], total: 0, statusCounts: {} });
+      }
+      if (url === '/api/vouchers' && method === 'POST') {
+        postUrls.push(url);
+        return jsonResponse({ voucher: makeVoucher({ id: 'v-money-ok', status: 'draft' }) }, 201);
+      }
+      return jsonResponse({}, 404);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const auth = useAuthStore();
+    await auth.initAuth();
+
+    const router = createAppRouter(createMemoryHistory());
+    await router.push('/vouchers/new');
+    await router.isReady();
+
+    const wrapper = mount(VoucherCreateView, {
+      global: { plugins: [router] },
+    });
+    await flushPromises();
+
+    const amountInput = wrapper.get('[data-testid="item-amount-0"]');
+    const minusEvent = new KeyboardEvent('keydown', { key: '-', cancelable: true });
+    amountInput.element.dispatchEvent(minusEvent);
+    expect(minusEvent.defaultPrevented).toBe(true);
+
+    const expEvent = new KeyboardEvent('keydown', { key: 'e', cancelable: true });
+    amountInput.element.dispatchEvent(expEvent);
+    expect(expEvent.defaultPrevented).toBe(true);
+
+    // Pasting formatted currency cleans symbols and truncates beyond 2 decimals
+    (amountInput.element as HTMLInputElement).value = '¥1,280.567';
+    await amountInput.trigger('input');
+    expect((amountInput.element as HTMLInputElement).value).toBe('1280.56');
+
+    // Blur formats integer amount to 2 decimals
+    (amountInput.element as HTMLInputElement).value = '12';
+    await amountInput.trigger('input');
+    await amountInput.trigger('blur');
+    expect((amountInput.element as HTMLInputElement).value).toBe('12.00');
+
+    // Zero item amount is blocked with clear Chinese message
+    await wrapper.get('[data-testid="field-title"]').setValue('金额输入校验测试');
+    await wrapper.get('[data-testid="item-desc-0"]').setValue('办公用品');
+    (amountInput.element as HTMLInputElement).value = '0';
+    await amountInput.trigger('input');
+    await wrapper.get('[data-testid="save-draft-btn"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.text()).toContain('第 1 条明细金额必须大于 0');
+    expect(postUrls).toHaveLength(0);
+
+    // Restore valid amount and switch to travel tab
+    (amountInput.element as HTMLInputElement).value = '200';
+    await amountInput.trigger('input');
+    await amountInput.trigger('blur');
+    await wrapper.get('[data-testid="type-tab-travel"]').trigger('click');
+
+    const preInput = wrapper.get('[data-testid="field-pre-borrowed"]');
+    (preInput.element as HTMLInputElement).value = '';
+    await preInput.trigger('input');
+    await preInput.trigger('blur');
+    expect((preInput.element as HTMLInputElement).value).toBe('0.00');
+
+    // Out-of-range travel days rejected before POST
+    const daysInput = wrapper.get('[data-testid="field-travel-days"]');
+    await daysInput.setValue('400');
+    await wrapper.get('[data-testid="save-draft-btn"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.text()).toContain('出差天数必须为 0.5 的倍数（0.5～365 天）');
+    expect(postUrls).toHaveLength(0);
+
+    // Non-half-day step rejected before POST
+    await daysInput.setValue('1.3');
+    await wrapper.get('[data-testid="save-draft-btn"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.text()).toContain('0.5 的倍数');
+    expect(postUrls).toHaveLength(0);
+
+    // Changing travel dates auto-calculates inclusive days
+    const startInput = wrapper.get('[data-testid="field-travel-start-date"]');
+    const endInput = wrapper.get('[data-testid="field-travel-end-date"]');
+    await startInput.setValue('2026-12-10');
+    await endInput.setValue('2026-12-12');
+    expect((daysInput.element as HTMLInputElement).value).toBe('3');
+
+    await daysInput.setValue('2.5');
+    await wrapper.get('[data-testid="save-draft-btn"]').trigger('click');
+    await flushPromises();
+    expect(postUrls).toHaveLength(1);
+  });
+
+  it('VoucherCreateView and SettingsView enforce payment required fields, bank account, phone, overdue hours, and channel checks', async () => {
+    const adminUser = makeUser({ id: 'u-admin', username: 'admin', realName: '系统管理员', roles: ['admin', 'hr'] });
+    const postUrls: string[] = [];
+    const putUrls: string[] = [];
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url === '/api/auth/session') return jsonResponse({ authenticated: true, user: adminUser, canRefresh: true });
+      if (url === '/api/settings' && method === 'GET') return jsonResponse(makeSettings());
+      if (url === '/api/settings' && method === 'PUT') {
+        putUrls.push(url);
+        return jsonResponse(makeSettings(JSON.parse(String(init?.body || '{}'))));
+      }
+      if (url === '/api/users' && method === 'GET') return jsonResponse({ users: [adminUser] });
+      if (url === '/api/users' && method === 'POST') {
+        postUrls.push(url);
+        return jsonResponse({ user: adminUser }, 201);
+      }
+      if (url === '/api/app/version') {
+        return jsonResponse({ version: '1.0.0', hasApk: false, filename: null, downloadUrl: null, sizeBytes: null });
+      }
+      if (url.startsWith('/api/vouchers?')) return jsonResponse({ items: [], total: 0, statusCounts: {} });
+      if (url === '/api/vouchers' && method === 'POST') {
+        postUrls.push(url);
+        return jsonResponse({ voucher: makeVoucher({ id: 'v-ok', type: 'payment', status: 'draft' }) }, 201);
+      }
+      return jsonResponse({}, 404);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const auth = useAuthStore();
+    await auth.initAuth();
+
+    const router = createAppRouter(createMemoryHistory());
+    await router.push('/vouchers/new');
+    await router.isReady();
+
+    // VoucherCreateView checks
+    const createWrap = mount(VoucherCreateView, { global: { plugins: [router] } });
+    await flushPromises();
+    await createWrap.get('[data-testid="type-tab-payment"]').trigger('click');
+    await createWrap.get('[data-testid="field-payment-type"]').setValue('对公付款');
+    await createWrap.get('[data-testid="field-title"]').setValue('服务器采购款');
+    await createWrap.get('[data-testid="item-desc-0"]').setValue('采购');
+    await createWrap.get('[data-testid="item-amount-0"]').setValue('5000.00');
+
+    await createWrap.get('[data-testid="save-draft-btn"]').trigger('click');
+    await flushPromises();
+    expect(createWrap.text()).toContain('必须填写收款人/单位名称');
+    expect(postUrls).toHaveLength(0);
+
+    await createWrap.get('[data-testid="field-payee-name"]').setValue('星辰设备有限公司');
+    await createWrap.get('[data-testid="save-draft-btn"]').trigger('click');
+    await flushPromises();
+    expect(createWrap.text()).toContain('必须填写开户银行');
+    expect(postUrls).toHaveLength(0);
+
+    await createWrap.get('[data-testid="field-bank-name"]').setValue('招商银行');
+    const bankInput = createWrap.get('[data-testid="field-bank-account"]');
+    (bankInput.element as HTMLInputElement).value = '6222-abc 021';
+    await bankInput.trigger('input');
+    expect((bankInput.element as HTMLInputElement).value).toBe('6222 021');
+
+    await createWrap.get('[data-testid="save-draft-btn"]').trigger('click');
+    await flushPromises();
+    expect(createWrap.text()).toContain('8–30 位纯数字');
+    expect(postUrls).toHaveLength(0);
+    createWrap.unmount();
+
+    // SettingsView checks
+    await router.push('/settings');
+    await flushPromises();
+    const setWrap = mount(SettingsView, { global: { plugins: [router] } });
+    await flushPromises();
+
+    // Invalid username / phone blocked
+    await setWrap.get('[data-testid="open-new-user-btn"]').trigger('click');
+    await setWrap.get('[data-testid="user-username-input"]').setValue('a');
+    await setWrap.get('[data-testid="user-realname-input"]').setValue('李四');
+    await setWrap.get('[data-testid="user-password-input"]').setValue('password123');
+    await setWrap.get('[data-testid="save-user-btn"]').trigger('click');
+    await flushPromises();
+    expect(setWrap.text()).toContain('2–64 位');
+    expect(postUrls).toHaveLength(0);
+
+    await setWrap.get('[data-testid="user-username-input"]').setValue('lisi_hr');
+    const phoneInput = setWrap.get('[data-testid="user-phone-input"]');
+    (phoneInput.element as HTMLInputElement).value = '12345abc';
+    await phoneInput.trigger('input');
+    expect((phoneInput.element as HTMLInputElement).value).toBe('12345');
+    await setWrap.get('[data-testid="save-user-btn"]').trigger('click');
+    await flushPromises();
+    expect(setWrap.text()).toContain('11 位中国大陆手机号码');
+    expect(postUrls).toHaveLength(0);
+
+    // Company name empty & overdue hours invalid blocked (no silent fallback to 0)
+    await setWrap.get('[data-testid="settings-tab-system"]').trigger('click');
+    await setWrap.get('[data-testid="setting-company-name"]').setValue('   ');
+    await setWrap.get('[data-testid="save-system-settings-btn"]').trigger('click');
+    await flushPromises();
+    expect(setWrap.text()).toContain('公司抬头不能为空');
+    expect(putUrls).toHaveLength(0);
+
+    await setWrap.get('[data-testid="setting-company-name"]').setValue('星辰科技');
+    await setWrap.get('[data-testid="settings-tab-notify"]').trigger('click');
+    const overdueInput = setWrap.get('[data-testid="setting-overdue-hours"]');
+    (overdueInput.element as HTMLInputElement).value = '999';
+    await overdueInput.trigger('input');
+    await setWrap.get('[data-testid="save-notify-settings-btn"]').trigger('click');
+    await flushPromises();
+    expect(setWrap.text()).toContain('0 到 720 之间的整数');
+    expect(putUrls).toHaveLength(0);
+
+    (overdueInput.element as HTMLInputElement).value = '24';
+    await overdueInput.trigger('input');
+    await setWrap.get('[data-testid="setting-notify-channel"]').setValue('wecom');
+    await setWrap.get('[data-testid="save-notify-settings-btn"]').trigger('click');
+    await flushPromises();
+    expect(setWrap.text()).toContain('CorpID、AgentId 和 Secret 均不能为空');
+    expect(putUrls).toHaveLength(0);
+
+    // Invalid WW_verify filename blocked
+    await setWrap.get('[data-testid="verify-filename-input"]').setValue('evil.txt');
+    await setWrap.get('[data-testid="verify-content-input"]').setValue('abc');
+    await setWrap.get('[data-testid="upload-verify-btn"]').trigger('click');
+    await flushPromises();
+    expect(setWrap.text()).toContain('WW_verify_');
+    setWrap.unmount();
   });
 });

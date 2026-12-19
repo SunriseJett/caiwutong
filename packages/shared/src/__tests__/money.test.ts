@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
+  MAX_AMOUNT_CENTS,
   centsToChineseUpper,
   computeTravelNetPayable,
   formatCentsToYuan,
+  normalizeNonNegativeYuanOnBlur,
+  parseStrictNonNegativeYuanToCents,
   parseYuanToCents,
+  sanitizeNonNegativeYuanInput,
 } from '../money.js';
 
 describe('parseYuanToCents', () => {
@@ -80,5 +84,58 @@ describe('computeTravelNetPayable', () => {
     expect(() => computeTravelNetPayable(-100, 0)).toThrow();
     expect(() => computeTravelNetPayable(100, -10)).toThrow();
     expect(() => computeTravelNetPayable(10.5, 0)).toThrow();
+  });
+});
+
+describe('non-negative yuan input helpers', () => {
+  it('sanitizes pasted currency symbols, fullwidth digits, negatives, extra dots, and bounds length', () => {
+    expect(sanitizeNonNegativeYuanInput('-123.45')).toBe('123.45');
+    expect(sanitizeNonNegativeYuanInput('¥1,280.50')).toBe('1280.50');
+    expect(sanitizeNonNegativeYuanInput('￥１，２３４。５６７')).toBe('1234.56');
+    expect(sanitizeNonNegativeYuanInput('abc中文12.3.4')).toBe('12.34');
+    expect(sanitizeNonNegativeYuanInput('.5')).toBe('0.5');
+    expect(sanitizeNonNegativeYuanInput('0012')).toBe('12');
+    expect(sanitizeNonNegativeYuanInput('00')).toBe('0');
+    expect(sanitizeNonNegativeYuanInput('10.')).toBe('10.');
+    expect(sanitizeNonNegativeYuanInput('1234567890.99')).toBe('12345678.99');
+  });
+
+  it('normalizes values on blur to fixed two decimals and honors defaultEmpty', () => {
+    expect(normalizeNonNegativeYuanOnBlur('12')).toBe('12.00');
+    expect(normalizeNonNegativeYuanOnBlur('.5')).toBe('0.50');
+    expect(normalizeNonNegativeYuanOnBlur('10.')).toBe('10.00');
+    expect(normalizeNonNegativeYuanOnBlur('')).toBe('');
+    expect(normalizeNonNegativeYuanOnBlur('', { defaultEmpty: '0.00' })).toBe('0.00');
+    expect(normalizeNonNegativeYuanOnBlur('.', { defaultEmpty: '0.00' })).toBe('0.00');
+  });
+
+  it('strictly parses non-negative yuan strings with clear error messages', () => {
+    expect(parseStrictNonNegativeYuanToCents('-50', { allowZero: true })).toMatchObject({
+      error: expect.stringContaining('不能为负数'),
+    });
+    expect(parseStrictNonNegativeYuanToCents('+50', { allowZero: true })).toMatchObject({
+      error: expect.stringContaining('有效金额数字'),
+    });
+    expect(parseStrictNonNegativeYuanToCents('0', { allowZero: false })).toMatchObject({
+      error: expect.stringContaining('必须大于 0'),
+    });
+    expect(parseStrictNonNegativeYuanToCents('0', { allowZero: true })).toEqual({
+      cents: 0,
+      error: null,
+    });
+    expect(parseStrictNonNegativeYuanToCents('', { allowZero: true })).toEqual({
+      cents: 0,
+      error: null,
+    });
+    expect(parseStrictNonNegativeYuanToCents('100000000.00', { allowZero: false })).toMatchObject({
+      error: expect.stringContaining('99,999,999.99'),
+    });
+    expect(parseStrictNonNegativeYuanToCents('99999999.99', { allowZero: false })).toEqual({
+      cents: MAX_AMOUNT_CENTS,
+      error: null,
+    });
+    expect(parseStrictNonNegativeYuanToCents('12.345', { allowZero: false })).toMatchObject({
+      error: expect.stringContaining('最多两位小数'),
+    });
   });
 });

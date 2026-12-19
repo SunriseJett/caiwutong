@@ -693,4 +693,57 @@ describe('Auth, Refresh Token Rotation, RBAC & SQLite Backup', () => {
       await app.close();
     }
   });
+
+  it('rejects invalid china mobile phone numbers on POST and PATCH /api/users', async () => {
+    const dataDir = createTempDir();
+    const app = await buildApp({ dataDir, demoSeed: true });
+    try {
+      const adminSeed = DEMO_SEED_ACCOUNTS.find((a) => a.username === 'admin')!;
+      const adminLogin = await app.inject({
+        method: 'POST',
+        url: '/api/auth/login',
+        payload: { username: 'admin', password: adminSeed.password, clientType: 'android' },
+      });
+      const { accessToken: adminToken } = adminLogin.json<{ accessToken: string }>();
+
+      const badCreateRes = await app.inject({
+        method: 'POST',
+        url: '/api/users',
+        headers: { authorization: `Bearer ${adminToken}` },
+        payload: {
+          username: 'bad_phone_user',
+          password: 'password123',
+          realName: '手机测试',
+          phone: '123456',
+          roles: ['hr'],
+        },
+      });
+      expect(badCreateRes.statusCode).toBe(400);
+
+      const okCreateRes = await app.inject({
+        method: 'POST',
+        url: '/api/users',
+        headers: { authorization: `Bearer ${adminToken}` },
+        payload: {
+          username: 'good_phone_user',
+          password: 'password123',
+          realName: '手机测试',
+          phone: '13912345678',
+          roles: ['hr'],
+        },
+      });
+      expect(okCreateRes.statusCode).toBe(201);
+      const userId = okCreateRes.json<{ user: { id: string } }>().user.id;
+
+      const badPatchRes = await app.inject({
+        method: 'PATCH',
+        url: `/api/users/${userId}`,
+        headers: { authorization: `Bearer ${adminToken}` },
+        payload: { phone: 'abc12345678' },
+      });
+      expect(badPatchRes.statusCode).toBe(400);
+    } finally {
+      await app.close();
+    }
+  });
 });

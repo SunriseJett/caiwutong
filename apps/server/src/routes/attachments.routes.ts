@@ -1,9 +1,10 @@
 import type { AttachmentKind, UserDTO } from '@caiwutong/shared';
-import { eq } from 'drizzle-orm';
+import { and, desc, eq, isNotNull } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { attachments, vouchers, type VoucherRow } from '../db/schema.js';
-import { authenticate } from '../plugins/auth.js';
+import { authenticate, requireRole } from '../plugins/auth.js';
 import {
+  decodeSignaturePng,
   deletePrivateFile,
   detectMagicMime,
   readPrivateFile,
@@ -412,6 +413,55 @@ export async function attachmentsRoutes(app: FastifyInstance): Promise<void> {
         }
         throw err;
       }
+    },
+  );
+
+  app.get(
+    '/api/me/last-signature',
+    { preHandler: [authenticate, requireRole('boss')] },
+    async (request, reply) => {
+      const rows = app.appDb.db
+        .select({
+          id: vouchers.id,
+          voucherNo: vouchers.voucherNo,
+          bossSignedAt: vouchers.bossSignedAt,
+          bossSignaturePath: vouchers.bossSignaturePath,
+        })
+        .from(vouchers)
+        .where(
+          and(
+            eq(vouchers.bossSignerId, request.currentUser!.id),
+            isNotNull(vouchers.bossSignaturePath),
+          ),
+        )
+        .orderBy(desc(vouchers.bossSignedAt))
+        .limit(5)
+        .all();
+
+      for (const row of rows) {
+        try {
+          const buffer = await readPrivateFile(app.appDb.dataDir, row.bossSignaturePath!);
+          const dataUrl = `data:image/png;base64,${buffer.toString('base64')}`;
+          decodeSignaturePng(dataUrl);
+          return reply
+            .code(200)
+            .header('Cache-Control', 'private, no-store')
+            .send({
+              lastSignature: {
+                signatureDataUrl: dataUrl,
+                signedAt: row.bossSignedAt,
+                voucherNo: row.voucherNo,
+              },
+            });
+        } catch {
+          // 文件缺失/损坏/非法 → 尝试下一条
+        }
+      }
+
+      return reply
+        .code(200)
+        .header('Cache-Control', 'private, no-store')
+        .send({ lastSignature: null });
     },
   );
 }

@@ -178,6 +178,103 @@ export function centsToChineseUpper(cents: number): string {
   return `${prefix}${result}`;
 }
 
+export const MAX_AMOUNT_INT_DIGITS = 8;
+export const MAX_AMOUNT_CENTS = 9_999_999_999;
+export const MAX_AMOUNT_YUAN_LABEL = '99,999,999.99';
+export const MIN_TRAVEL_DAYS = 0.5;
+export const MAX_TRAVEL_DAYS = 365;
+
+/**
+ * Sanitizes live user input or pasted currency strings for non-negative Yuan fields.
+ * Allows digits and at most one decimal point with up to 2 fractional digits and 8 integer digits.
+ */
+export function sanitizeNonNegativeYuanInput(raw: string): string {
+  const halfWidth = raw
+    .replace(/[０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+    .replace(/。/g, '.');
+
+  let cleaned = halfWidth.replace(/[^0-9.]/g, '');
+  if (!cleaned) {
+    return '';
+  }
+
+  const firstDot = cleaned.indexOf('.');
+  if (firstDot >= 0) {
+    const intRaw = cleaned.slice(0, firstDot);
+    const fracRaw = cleaned.slice(firstDot + 1).replace(/\./g, '');
+    const intNormalized = intRaw.replace(/^0+(?=\d)/, '').slice(0, MAX_AMOUNT_INT_DIGITS);
+    const intPart = intNormalized || '0';
+    const fracPart = fracRaw.slice(0, 2);
+    return `${intPart}.${fracPart}`;
+  }
+
+  return cleaned.replace(/^0+(?=\d)/, '').slice(0, MAX_AMOUNT_INT_DIGITS);
+}
+
+/**
+ * Formats a non-negative Yuan string to fixed 2 decimal places on input blur.
+ */
+export function normalizeNonNegativeYuanOnBlur(
+  raw: string,
+  options: { defaultEmpty?: string } = {},
+): string {
+  const sanitized = sanitizeNonNegativeYuanInput(raw);
+  if (!sanitized || sanitized === '.') {
+    return options.defaultEmpty ?? '';
+  }
+  const [intRaw = '0', fracRaw = ''] = sanitized.split('.');
+  const intPart = intRaw.replace(/^0+(?=\d)/, '') || '0';
+  const fracPart = fracRaw.padEnd(2, '0').slice(0, 2);
+  return `${intPart}.${fracPart}`;
+}
+
+/**
+ * Strictly parses a non-negative Yuan input string into integer cents with business error text.
+ */
+export function parseStrictNonNegativeYuanToCents(
+  raw: string,
+  options: { allowZero?: boolean; label?: string } = {},
+): { cents: number; error: string | null } {
+  const label = options.label ?? '金额';
+  const trimmed = raw.trim();
+
+  if (!trimmed) {
+    if (options.allowZero) {
+      return { cents: 0, error: null };
+    }
+    return { cents: 0, error: `${label}不能为空` };
+  }
+
+  if (trimmed.startsWith('-')) {
+    return { cents: 0, error: `${label}不能为负数` };
+  }
+
+  if (trimmed.includes('+')) {
+    return { cents: 0, error: `${label}必须为最多两位小数的有效金额数字` };
+  }
+
+  let cents: number;
+  try {
+    cents = parseYuanToCents(trimmed);
+  } catch {
+    return { cents: 0, error: `${label}必须为最多两位小数的有效金额数字` };
+  }
+
+  if (cents < 0) {
+    return { cents: 0, error: `${label}不能为负数` };
+  }
+
+  if (!options.allowZero && cents <= 0) {
+    return { cents: 0, error: `${label}必须大于 0` };
+  }
+
+  if (cents > MAX_AMOUNT_CENTS) {
+    return { cents: 0, error: `${label}不能超过 ${MAX_AMOUNT_YUAN_LABEL} 元` };
+  }
+
+  return { cents, error: null };
+}
+
 /**
  * Computes net payable (positive) or refundable (negative) cents for travel vouchers.
  */

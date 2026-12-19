@@ -377,6 +377,8 @@ describe('Finance workbench, InvoiceViewer, PrintPreviewModal, VoucherDrawer, an
       expect.anything(),
     );
     expect(wrapper.text()).toContain('BX-202612-0011');
+    expect(wrapper.find('[data-testid="voucher-drawer"]').exists()).toBe(false);
+    expect(wrapper.find('section.lg\\:col-span-12').exists()).toBe(true);
   });
 
   it('LedgerView loads archive list and triggers CSV export via /api/ledger/export', async () => {
@@ -976,5 +978,339 @@ describe('Finance workbench, InvoiceViewer, PrintPreviewModal, VoucherDrawer, an
     expect(rows[0]!.find('td[data-label="归档时间"]').text()).toBe('—');
     expect(rows[1]!.find('td[data-label="归档时间"]').text()).not.toBe('—');
     expect(rows[1]!.find('td[data-label="归档时间"]').text()).toMatch(/2026-12-19 \d{2}:\d{2}/);
+  });
+
+  it('FinanceWorkbenchView keeps drawer open when voucher remains in all tab, closes when filtered out', async () => {
+    const auth = useAuthStore();
+    auth.user.value = makeFinanceUser();
+    auth.initialized.value = true;
+
+    const pfVoucher = makeVoucher({
+      id: 'v-keep-1',
+      voucherNo: 'BX-202612-0201',
+      title: '办公耗材报销',
+      status: 'pending_finance',
+      attachments: [],
+    });
+    const otherVoucher = makeVoucher({
+      id: 'v-keep-2',
+      voucherNo: 'BX-202612-0202',
+      title: '快递邮寄报销',
+      status: 'approved',
+      attachments: [],
+    });
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.startsWith('/api/vouchers?')) {
+        const params = new URLSearchParams(url.split('?')[1] ?? '');
+        const status = params.get('status') ?? '';
+        const q = params.get('q') ?? '';
+        let list = [pfVoucher, otherVoucher];
+        if (status) {
+          list = list.filter((v) => v.status === status);
+        }
+        if (q) {
+          list = list.filter((v) => v.title.includes(q) || v.voucherNo.includes(q));
+        }
+        return jsonResponse({
+          items: list,
+          total: list.length,
+          statusCounts: {
+            draft: 0,
+            pending_finance: 1,
+            pending_boss: 0,
+            approved: 1,
+            paid: 0,
+            rejected: 0,
+            voided: 0,
+          },
+        });
+      }
+      if (url === '/api/vouchers/v-keep-1') {
+        return jsonResponse({ voucher: pfVoucher });
+      }
+      return jsonResponse({}, 404);
+    }) as typeof fetch;
+
+    const wrapper = mount(FinanceWorkbenchView);
+    await flushPromises();
+
+    // Open drawer on pending_finance row
+    await wrapper.get('[data-testid="voucher-row-v-keep-1"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.find('[data-testid="voucher-drawer"]').exists()).toBe(true);
+    expect(wrapper.get('[data-testid="voucher-drawer"]').text()).toContain('办公耗材报销');
+
+    // Switch to all tab: voucher is still in result list -> drawer remains open
+    await wrapper.get('[data-testid="status-tab-all"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.find('[data-testid="voucher-drawer"]').exists()).toBe(true);
+    expect(wrapper.get('[data-testid="voucher-drawer"]').text()).toContain('办公耗材报销');
+
+    // Filter with keyword that excludes the selected voucher -> drawer closes and selection clears
+    await wrapper.get('#wb-filter-q').setValue('快递');
+    await wrapper.get('form').trigger('submit');
+    await flushPromises();
+    expect(wrapper.find('[data-testid="voucher-drawer"]').exists()).toBe(false);
+    expect(wrapper.get('[data-testid="voucher-row-v-keep-2"]').attributes('data-selected')).toBe('false');
+    expect(wrapper.find('section.lg\\:col-span-12').exists()).toBe(true);
+  });
+
+  it('FinanceWorkbenchView preserves drawer after approve refresh even when voucher leaves pending_finance tab', async () => {
+    const auth = useAuthStore();
+    auth.user.value = makeFinanceUser();
+    auth.initialized.value = true;
+
+    let currentVoucher = makeVoucher({
+      id: 'v-approve-keep',
+      voucherNo: 'CL-202612-0301',
+      title: '杭州差旅费报销',
+      status: 'pending_finance',
+      attachments: [],
+      version: 1,
+    });
+    const bossVoucher = makeVoucher({
+      id: 'v-boss-other',
+      voucherNo: 'FY-202612-0302',
+      title: '招待费报销',
+      status: 'pending_boss',
+      attachments: [],
+      version: 2,
+    });
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.startsWith('/api/vouchers?')) {
+        const params = new URLSearchParams(url.split('?')[1] ?? '');
+        const status = params.get('status') ?? '';
+        const all = [currentVoucher, bossVoucher];
+        const items = status ? all.filter((v) => v.status === status) : all;
+        return jsonResponse({
+          items,
+          total: items.length,
+          statusCounts: {
+            draft: 0,
+            pending_finance: all.filter((v) => v.status === 'pending_finance').length,
+            pending_boss: all.filter((v) => v.status === 'pending_boss').length,
+            approved: 0,
+            paid: 0,
+            rejected: 0,
+            voided: 0,
+          },
+        });
+      }
+      if (url === '/api/vouchers/v-approve-keep') {
+        return jsonResponse({ voucher: currentVoucher });
+      }
+      if (url === '/api/vouchers/v-approve-keep/finance-review' && init?.method === 'POST') {
+        currentVoucher = { ...currentVoucher, status: 'pending_boss', version: 2 };
+        return jsonResponse({ voucher: currentVoucher });
+      }
+      return jsonResponse({}, 404);
+    }) as typeof fetch;
+
+    const wrapper = mount(FinanceWorkbenchView);
+    await flushPromises();
+
+    await wrapper.get('[data-testid="voucher-row-v-approve-keep"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.find('[data-testid="voucher-drawer"]').exists()).toBe(true);
+
+    // Approve inside drawer: pending_finance refreshes without this voucher, but drawer stays open
+    await wrapper.get('[data-testid="finance-approve-btn"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.find('[data-testid="voucher-drawer"]').exists()).toBe(true);
+    expect(wrapper.get('[data-testid="voucher-drawer"]').text()).toContain('财务初审已通过');
+
+    // Switch to approved tab (does not contain this pending_boss voucher) -> drawer closes
+    await wrapper.get('[data-testid="status-tab-approved"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.find('[data-testid="voucher-drawer"]').exists()).toBe(false);
+  });
+
+  it('LedgerView closes drawer when filtered out and preserves drawer on in-drawer update refresh', async () => {
+    const auth = useAuthStore();
+    auth.user.value = makeFinanceUser();
+    auth.initialized.value = true;
+
+    let pfVoucher = makeVoucher({
+      id: 'v-ledger-1',
+      voucherNo: 'BX-202612-0401',
+      title: '测试差旅台账',
+      status: 'pending_finance',
+      attachments: [],
+      version: 1,
+    });
+    const paidVoucher = makeVoucher({
+      id: 'v-ledger-2',
+      voucherNo: 'BX-202612-0402',
+      title: '已归档房租',
+      status: 'paid',
+      paidAt: '2026-12-19T06:30:00.000Z',
+      attachments: [],
+      version: 4,
+    });
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.startsWith('/api/vouchers?')) {
+        const params = new URLSearchParams(url.split('?')[1] ?? '');
+        const status = params.get('status') ?? '';
+        const all = [pfVoucher, paidVoucher];
+        const items = status ? all.filter((v) => v.status === status) : all;
+        return jsonResponse({
+          items,
+          total: items.length,
+          statusCounts: {
+            draft: 0,
+            pending_finance: all.filter((v) => v.status === 'pending_finance').length,
+            pending_boss: all.filter((v) => v.status === 'pending_boss').length,
+            approved: 0,
+            paid: all.filter((v) => v.status === 'paid').length,
+            rejected: 0,
+            voided: 0,
+          },
+        });
+      }
+      if (url === '/api/vouchers/v-ledger-1') {
+        return jsonResponse({ voucher: pfVoucher });
+      }
+      if (url === '/api/vouchers/v-ledger-1/finance-review' && init?.method === 'POST') {
+        pfVoucher = { ...pfVoucher, status: 'pending_boss', version: 2 };
+        return jsonResponse({ voucher: pfVoucher });
+      }
+      return jsonResponse({}, 404);
+    }) as typeof fetch;
+
+    const wrapper = mount(LedgerView);
+    await flushPromises();
+
+    // Open drawer for pending_finance voucher
+    await wrapper.findAll('tbody tr')[0]!.trigger('click');
+    await flushPromises();
+    expect(wrapper.find('[data-testid="voucher-drawer"]').exists()).toBe(true);
+    expect(wrapper.get('[data-testid="voucher-drawer"]').text()).toContain('BX-202612-0401');
+
+    // Filter to paid status -> selected voucher excluded, drawer auto-closes
+    await wrapper.get('#ledger-status').setValue('paid');
+    await wrapper.get('form').trigger('submit');
+    await flushPromises();
+    expect(wrapper.find('[data-testid="voucher-drawer"]').exists()).toBe(false);
+
+    // Switch filter to pending_finance, open drawer, approve inside drawer -> drawer stays open
+    await wrapper.get('#ledger-status').setValue('pending_finance');
+    await wrapper.get('form').trigger('submit');
+    await flushPromises();
+    await wrapper.findAll('tbody tr')[0]!.trigger('click');
+    await flushPromises();
+    expect(wrapper.find('[data-testid="voucher-drawer"]').exists()).toBe(true);
+
+    await wrapper.get('[data-testid="finance-approve-btn"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.find('[data-testid="voucher-drawer"]').exists()).toBe(true);
+    expect(wrapper.get('[data-testid="voucher-drawer"]').text()).toContain('财务初审已通过');
+  });
+
+  it('FinanceWorkbenchView and LedgerView enforce linked date min/max and block invalid filter queries', async () => {
+    const auth = useAuthStore();
+    auth.user.value = makeFinanceUser();
+    auth.initialized.value = true;
+
+    const { getTodayDateString } = await import('@caiwutong/shared');
+    const today = getTodayDateString();
+
+    const fetchSpy = vi.fn(async () =>
+      jsonResponse({
+        items: [],
+        total: 0,
+        statusCounts: {
+          draft: 0,
+          pending_finance: 0,
+          pending_boss: 0,
+          approved: 0,
+          paid: 0,
+          rejected: 0,
+          voided: 0,
+        },
+      }),
+    );
+    globalThis.fetch = fetchSpy as typeof fetch;
+
+    // FinanceWorkbenchView
+    const wb = mount(FinanceWorkbenchView);
+    await flushPromises();
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    const wbFrom = wb.get('#wb-from-date');
+    const wbTo = wb.get('#wb-to-date');
+    expect(wbFrom.attributes('min')).toBe('2018-01-01');
+    expect(wbTo.attributes('max')).toBe(today);
+
+    const setDateBypassingClamp = async (
+      input: ReturnType<typeof wb.get>,
+      value: string,
+    ) => {
+      const el = input.element as HTMLInputElement;
+      const prevMin = el.getAttribute('min');
+      const prevMax = el.getAttribute('max');
+      el.removeAttribute('min');
+      el.removeAttribute('max');
+      el.value = value;
+      await input.trigger('input');
+      await input.trigger('change');
+      if (prevMin !== null) el.setAttribute('min', prevMin);
+      if (prevMax !== null) el.setAttribute('max', prevMax);
+    };
+
+    await wbFrom.setValue('2026-12-10');
+    await wbTo.setValue('2026-12-15');
+    expect(wbFrom.attributes('max')).toBe('2026-12-15');
+    expect(wbTo.attributes('min')).toBe('2026-12-10');
+
+    // Before 2018
+    await setDateBypassingClamp(wbFrom, '2017-12-31');
+    await wb.get('form').trigger('submit');
+    await flushPromises();
+    expect(wb.text()).toContain('2018-01-01');
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    // Future toDate
+    await setDateBypassingClamp(wbFrom, '2026-12-10');
+    await setDateBypassingClamp(wbTo, '2099-01-01');
+    await wb.get('form').trigger('submit');
+    await flushPromises();
+    expect(wb.text()).toContain('不能晚于今天');
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    // fromDate > toDate
+    await setDateBypassingClamp(wbFrom, '2026-12-15');
+    await setDateBypassingClamp(wbTo, '2026-12-10');
+    await wb.get('form').trigger('submit');
+    await flushPromises();
+    expect(wb.text()).toContain('发生日期起不能晚于发生日期止');
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    // LedgerView
+    fetchSpy.mockClear();
+    const ledger = mount(LedgerView);
+    await flushPromises();
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    const lFrom = ledger.get('#ledger-from');
+    const lTo = ledger.get('#ledger-to');
+    expect(lFrom.attributes('min')).toBe('2018-01-01');
+    expect(lTo.attributes('max')).toBe(today);
+
+    await setDateBypassingClamp(lFrom, '2026-12-15');
+    await setDateBypassingClamp(lTo, '2026-12-10');
+    await ledger.get('form').trigger('submit');
+    await flushPromises();
+    expect(ledger.text()).toContain('发生日期起不能晚于发生日期止');
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    await ledger.get('[data-testid="export-csv-btn"]').trigger('click');
+    await flushPromises();
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
   });
 });

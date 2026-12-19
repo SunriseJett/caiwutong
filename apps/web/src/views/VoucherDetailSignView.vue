@@ -1,7 +1,12 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue';
 import { RouterLink, useRoute } from 'vue-router';
-import { formatCentsToYuan, type AttachmentDTO, type VoucherDTO } from '@caiwutong/shared';
+import {
+  FIELD_MAX_LENGTH,
+  formatCentsToYuan,
+  type AttachmentDTO,
+  type VoucherDTO,
+} from '@caiwutong/shared';
 import { ApiError, apiFetch, apiFetchRaw } from '../lib/api';
 import { getDefaultRouteForUser, useAuthStore } from '../lib/auth-store';
 import {
@@ -33,10 +38,16 @@ const rejectComment = ref('');
 const invoiceDialogRef = ref<HTMLDialogElement | null>(null);
 
 const signatureImgUrl = ref('');
+const lastSignature = ref<{
+  signatureDataUrl: string;
+  signedAt: string | null;
+  voucherNo: string;
+} | null>(null);
 const thumbUrls = ref<Record<string, string>>({});
 
 let loadSeq = 0;
 let assetSeq = 0;
+let lastSignatureLoaded = false;
 
 const voucherId = computed(() => String(route.params.id ?? ''));
 const isFromPush = computed(() => route.query.from === 'push');
@@ -47,6 +58,12 @@ const backRoute = computed(() =>
 const canBossSign = computed(
   () => auth.hasRole('boss') && voucher.value?.status === 'pending_boss',
 );
+
+const lastSignatureHint = computed(() => {
+  if (!lastSignature.value) return '';
+  if (!lastSignature.value.signedAt) return lastSignature.value.voucherNo;
+  return `上次签于 ${formatDateTimeShort(lastSignature.value.signedAt)} · ${lastSignature.value.voucherNo}`;
+});
 
 const travelNetCents = computed(() =>
   voucher.value ? getTravelNetPayableCents(voucher.value) : null,
@@ -136,6 +153,23 @@ async function fetchDetail(id: string): Promise<void> {
   }
 }
 
+async function loadLastSignature(): Promise<void> {
+  if (lastSignatureLoaded) return;
+  try {
+    const res = await apiFetch<{
+      lastSignature: {
+        signatureDataUrl: string;
+        signedAt: string | null;
+        voucherNo: string;
+      } | null;
+    }>('/api/me/last-signature');
+    lastSignature.value = res.lastSignature;
+    lastSignatureLoaded = true;
+  } catch {
+    // Non-blocking: failing to fetch previous signature must not affect hand signing
+  }
+}
+
 function openSignaturePad(): void {
   signError.value = '';
   signaturePadOpen.value = true;
@@ -160,6 +194,11 @@ async function handleSignConfirm(signatureDataUrl: string): Promise<void> {
       },
     );
     voucher.value = res.voucher;
+    lastSignature.value = {
+      signatureDataUrl,
+      signedAt: res.voucher.bossSignedAt ?? null,
+      voucherNo: res.voucher.voucherNo,
+    };
     signaturePadOpen.value = false;
     successMsg.value = '签批完成！单据已批准并通知财务安排打款。';
     void loadProtectedAssets(res.voucher);
@@ -234,6 +273,14 @@ watch(
   voucherId,
   (id) => {
     void fetchDetail(id);
+  },
+  { immediate: true },
+);
+
+watch(
+  canBossSign,
+  (ok) => {
+    if (ok) void loadLastSignature();
   },
   { immediate: true },
 );
@@ -538,6 +585,7 @@ onUnmounted(() => {
             v-model="rejectComment"
             data-testid="boss-reject-comment"
             rows="2"
+            :maxlength="FIELD_MAX_LENGTH.comment"
             placeholder="请说明驳回原因，退回给申请人修改"
             class="w-full px-3 py-2 text-sm border border-red-300 rounded-sm bg-white"
           />
@@ -585,7 +633,7 @@ onUnmounted(() => {
             :disabled="submitting"
             @click="openSignaturePad"
           >
-            立即手写签字
+            立即签字
           </button>
         </div>
       </div>
@@ -595,6 +643,8 @@ onUnmounted(() => {
         v-model:open="signaturePadOpen"
         :submitting="submitting"
         :error-message="signError"
+        :last-signature-data-url="lastSignature?.signatureDataUrl ?? ''"
+        :last-signature-hint="lastSignatureHint"
         title="老板手写签批"
         @clear-error="signError = ''"
         @cancel="signError = ''"

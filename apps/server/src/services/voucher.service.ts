@@ -2,10 +2,19 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  FIELD_MAX_LENGTH,
+  MAX_AMOUNT_CENTS,
+  MAX_AMOUNT_YUAN_LABEL,
   canTransition,
   canUserActOnVoucher,
   centsToChineseUpper,
   computeTravelNetPayable,
+  normalizeBankAccount,
+  validateBankAccount,
+  validateDateRange,
+  validateExpectedRepayDate,
+  validateHistoricalDate,
+  validateTravelDays,
   type ApprovalAction,
   type ApprovalLogDTO,
   type AttachmentDTO,
@@ -161,25 +170,114 @@ function parseJsonRecord(raw: string | null | undefined): Record<string, unknown
   }
 }
 
+const FORM_DATA_TEXT_LIMITS: Array<[string, string, number]> = [
+  ['actualClaimant', '实际报销人', FIELD_MAX_LENGTH.personName],
+  ['actualTraveler', '实际出差人', FIELD_MAX_LENGTH.personName],
+  ['destination', '出差地点', FIELD_MAX_LENGTH.destination],
+  ['reason', '出差事由说明', FIELD_MAX_LENGTH.travelReason],
+  ['remark', '备注', FIELD_MAX_LENGTH.remark],
+  ['payeeName', '收款人/单位名称', FIELD_MAX_LENGTH.payeeName],
+  ['bankName', '开户银行', FIELD_MAX_LENGTH.bankName],
+];
+
+const VALID_PAYMENT_METHODS = new Set(['bank_transfer', 'online_banking', 'cash']);
+
 function normalizeFormDataForType(
   type: VoucherType,
   formData: Record<string, unknown>,
   totalAmountCents: number,
+  occurredDate: string,
 ): Record<string, unknown> {
   const next: Record<string, unknown> = { ...formData };
 
+  for (const [key, label, maxLen] of FORM_DATA_TEXT_LIMITS) {
+    const raw = next[key];
+    if (raw === undefined || raw === null) continue;
+    if (typeof raw !== 'string') {
+      throw new VoucherError(400, 'VALIDATION_ERROR', `${label}格式无效`);
+    }
+    const trimmed = raw.trim();
+    if (trimmed.length > maxLen) {
+      throw new VoucherError(400, 'VALIDATION_ERROR', `${label}不能超过 ${maxLen} 字`);
+    }
+    next[key] = trimmed;
+  }
+
   const paymentType = next['paymentType'];
-  if (
-    type === 'payment' &&
-    (paymentType === 'loan' || paymentType === '员工借款')
-  ) {
+  if (type === 'payment') {
+    const isLoan = paymentType === 'loan' || paymentType === '员工借款';
+    const isVendorPayment = paymentType === 'vendor_payment' || paymentType === '对公付款';
+
+    if (isVendorPayment) {
+      const payeeName = next['payeeName'];
+      if (typeof payeeName !== 'string' || payeeName.trim().length === 0) {
+        throw new VoucherError(400, 'VALIDATION_ERROR', '对公付款单据必须填写收款人/单位名称');
+      }
+    }
+
+    const rawPaymentMethod = next['paymentMethod'];
+    if (rawPaymentMethod !== undefined && rawPaymentMethod !== null && rawPaymentMethod !== '') {
+      if (typeof rawPaymentMethod !== 'string' || !VALID_PAYMENT_METHODS.has(rawPaymentMethod)) {
+        throw new VoucherError(400, 'VALIDATION_ERROR', '付款方式无效');
+      }
+      if (rawPaymentMethod === 'bank_transfer' || rawPaymentMethod === 'online_banking') {
+        const bankName = next['bankName'];
+        if (typeof bankName !== 'string' || bankName.trim().length === 0) {
+          throw new VoucherError(400, 'VALIDATION_ERROR', '对公转账/网银支付必须填写开户银行');
+        }
+        const bankAccount = next['bankAccount'];
+        if (typeof bankAccount !== 'string' || bankAccount.trim().length === 0) {
+          throw new VoucherError(400, 'VALIDATION_ERROR', '对公转账/网银支付必须填写银行账号');
+        }
+      }
+    }
+
+    const rawBankAccount = next['bankAccount'];
+    if (rawBankAccount !== undefined && rawBankAccount !== null && rawBankAccount !== '') {
+      if (typeof rawBankAccount !== 'string') {
+        throw new VoucherError(400, 'VALIDATION_ERROR', '银行账号需为 8–30 位纯数字');
+      }
+      if (rawBankAccount.trim().length > 0) {
+        const bankErr = validateBankAccount(rawBankAccount);
+        if (bankErr) {
+          throw new VoucherError(400, 'VALIDATION_ERROR', bankErr);
+        }
+        next['bankAccount'] = normalizeBankAccount(rawBankAccount);
+      } else {
+        next['bankAccount'] = '';
+      }
+    }
+
     const repayDate = next['expectedRepayDate'];
-    if (typeof repayDate !== 'string' || repayDate.trim().length === 0) {
-      throw new VoucherError(
-        400,
-        'VALIDATION_ERROR',
-        '借款类型单据必须填写预计归还/冲账日期',
-      );
+    if (isLoan) {
+      if (typeof repayDate !== 'string' || repayDate.trim().length === 0) {
+        throw new VoucherError(
+          400,
+          'VALIDATION_ERROR',
+          '借款类型单据必须填写预计归还/冲账日期',
+        );
+      }
+      const repayErr = validateExpectedRepayDate(repayDate.trim(), occurredDate);
+      if (repayErr) {
+        throw new VoucherError(400, 'VALIDATION_ERROR', repayErr);
+      }
+      next['expectedRepayDate'] = repayDate.trim();
+    } else if (repayDate !== undefined && repayDate !== null && repayDate !== '') {
+      if (typeof repayDate !== 'string') {
+        throw new VoucherError(
+          400,
+          'VALIDATION_ERROR',
+          '预计归还/冲账日期不是有效的年月日（需为 YYYY-MM-DD）',
+        );
+      }
+      const trimmedRepay = repayDate.trim();
+      if (trimmedRepay.length > 0) {
+        const repayErr = validateExpectedRepayDate(trimmedRepay, occurredDate);
+        if (repayErr) {
+          throw new VoucherError(400, 'VALIDATION_ERROR', repayErr);
+        }
+        next['expectedRepayDate'] = trimmedRepay;
+      }
     }
   }
 
@@ -188,8 +286,84 @@ function normalizeFormDataForType(
     if (typeof rawPre !== 'number' || !Number.isInteger(rawPre) || rawPre < 0) {
       throw new VoucherError(400, 'VALIDATION_ERROR', '预借旅费必须为非负整数分');
     }
+    if (rawPre > MAX_AMOUNT_CENTS) {
+      throw new VoucherError(
+        400,
+        'VALIDATION_ERROR',
+        `预借旅费不能超过 ${MAX_AMOUNT_YUAN_LABEL} 元`,
+      );
+    }
     next['preBorrowedCents'] = rawPre;
     next['netPayableCents'] = computeTravelNetPayable(totalAmountCents, rawPre);
+
+    const rawDays = next['days'];
+    if (rawDays !== undefined && rawDays !== null && rawDays !== '') {
+      if (typeof rawDays !== 'number') {
+        throw new VoucherError(
+          400,
+          'VALIDATION_ERROR',
+          '出差天数必须为 0.5 的倍数（0.5～365 天）',
+        );
+      }
+      const daysCheck = validateTravelDays(rawDays);
+      if (daysCheck.error) {
+        throw new VoucherError(400, 'VALIDATION_ERROR', daysCheck.error);
+      }
+      next['days'] = daysCheck.days;
+    }
+
+    const rawStart = next['startDate'];
+    const rawEnd = next['endDate'];
+    let validStart: string | undefined;
+    let validEnd: string | undefined;
+
+    if (rawStart !== undefined && rawStart !== null && rawStart !== '') {
+      if (typeof rawStart !== 'string') {
+        throw new VoucherError(
+          400,
+          'VALIDATION_ERROR',
+          '出发日期不是有效的年月日（需为 YYYY-MM-DD）',
+        );
+      }
+      const trimmedStart = rawStart.trim();
+      if (trimmedStart.length > 0) {
+        const startErr = validateHistoricalDate(trimmedStart, '出发日期');
+        if (startErr) {
+          throw new VoucherError(400, 'VALIDATION_ERROR', startErr);
+        }
+        validStart = trimmedStart;
+        next['startDate'] = trimmedStart;
+      }
+    }
+
+    if (rawEnd !== undefined && rawEnd !== null && rawEnd !== '') {
+      if (typeof rawEnd !== 'string') {
+        throw new VoucherError(
+          400,
+          'VALIDATION_ERROR',
+          '返回日期不是有效的年月日（需为 YYYY-MM-DD）',
+        );
+      }
+      const trimmedEnd = rawEnd.trim();
+      if (trimmedEnd.length > 0) {
+        const endErr = validateHistoricalDate(trimmedEnd, '返回日期');
+        if (endErr) {
+          throw new VoucherError(400, 'VALIDATION_ERROR', endErr);
+        }
+        validEnd = trimmedEnd;
+        next['endDate'] = trimmedEnd;
+      }
+    }
+
+    if (validStart && validEnd) {
+      const rangeErr = validateDateRange(validStart, validEnd, {
+        from: '出发日期',
+        to: '返回日期',
+      });
+      if (rangeErr) {
+        throw new VoucherError(400, 'VALIDATION_ERROR', rangeErr);
+      }
+    }
   }
 
   return next;
@@ -583,6 +757,7 @@ export class VoucherService {
       input.type,
       input.formData ?? {},
       totalAmountCents,
+      input.occurredDate,
     );
 
     const voucherId = crypto.randomUUID();
@@ -702,10 +877,12 @@ export class VoucherService {
           ? { ...parseJsonRecord(existing.formDataJson), ...input.formData }
           : parseJsonRecord(existing.formDataJson);
 
+      const nextOccurredDate = input.occurredDate ?? existing.occurredDate;
       const normalizedFormData = normalizeFormDataForType(
         nextType,
         mergedFormData,
         nextTotalAmountCents,
+        nextOccurredDate,
       );
 
       const nowIso = new Date().toISOString();
@@ -715,7 +892,7 @@ export class VoucherService {
           type: nextType,
           department: input.department ?? existing.department,
           title: input.title ?? existing.title,
-          occurredDate: input.occurredDate ?? existing.occurredDate,
+          occurredDate: nextOccurredDate,
           totalAmountCents: nextTotalAmountCents,
           totalAmountUpper: nextTotalAmountUpper,
           formDataJson: JSON.stringify(normalizedFormData),

@@ -1,11 +1,21 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue';
-import type {
-  NotificationChannel,
-  PaperSize,
-  SystemSettingsDTO,
-  UserDTO,
-  UserRole,
+import {
+  FIELD_MAX_LENGTH,
+  MAX_VERIFY_FILE_BYTES,
+  USERNAME_REGEX,
+  VERIFY_FILENAME_REGEX,
+  WECOM_USER_ID_REGEX,
+  sanitizeChinaMobileInput,
+  sanitizeIntegerInput,
+  validateChinaMobile,
+  validateHttpUrl,
+  validateOverdueRemindHours,
+  type NotificationChannel,
+  type PaperSize,
+  type SystemSettingsDTO,
+  type UserDTO,
+  type UserRole,
 } from '@caiwutong/shared';
 import { ApiError, apiFetch } from '../lib/api';
 import { type AppVersionInfo, useAuthStore } from '../lib/auth-store';
@@ -56,7 +66,7 @@ const settingsForm = reactive<{
   wecomSecretConfigured: boolean;
   wecomWebhookUrl: string;
   publicBaseUrl: string;
-  overdueRemindHours: number;
+  overdueRemindHoursInput: string;
 }>({
   companyName: '',
   defaultPaperSize: 'A4_PORTRAIT',
@@ -69,13 +79,51 @@ const settingsForm = reactive<{
   wecomSecretConfigured: false,
   wecomWebhookUrl: '',
   publicBaseUrl: '',
-  overdueRemindHours: 24,
+  overdueRemindHoursInput: '24',
 });
 
 // WW_verify upload state
 const verifyFilename = ref('');
 const verifyContent = ref('');
 const verifyResultPath = ref('');
+
+function handlePhoneInput(event: Event): void {
+  const input = event.target as HTMLInputElement;
+  const sanitized = sanitizeChinaMobileInput(input.value);
+  userForm.phone = sanitized;
+  if (input.value !== sanitized) {
+    input.value = sanitized;
+  }
+}
+
+function handlePhoneKeydown(event: KeyboardEvent): void {
+  if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey) {
+    return;
+  }
+  if (event.key.length > 1) return;
+  if (!/^[0-9０-９]$/.test(event.key)) {
+    event.preventDefault();
+  }
+}
+
+function handleOverdueHoursKeydown(event: KeyboardEvent): void {
+  if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey) {
+    return;
+  }
+  if (event.key.length > 1) return;
+  if (!/^[0-9０-９]$/.test(event.key)) {
+    event.preventDefault();
+  }
+}
+
+function handleOverdueHoursInput(event: Event): void {
+  const input = event.target as HTMLInputElement;
+  const sanitized = sanitizeIntegerInput(input.value, 3);
+  settingsForm.overdueRemindHoursInput = sanitized;
+  if (input.value !== sanitized) {
+    input.value = sanitized;
+  }
+}
 
 function applySettingsDto(dto: SystemSettingsDTO): void {
   settingsForm.companyName = dto.companyName;
@@ -89,7 +137,7 @@ function applySettingsDto(dto: SystemSettingsDTO): void {
   settingsForm.wecomSecretConfigured = Boolean(dto.wecomSecretConfigured);
   settingsForm.wecomWebhookUrl = dto.wecomWebhookUrl ?? '';
   settingsForm.publicBaseUrl = dto.publicBaseUrl ?? '';
-  settingsForm.overdueRemindHours = dto.overdueRemindHours ?? 24;
+  settingsForm.overdueRemindHoursInput = String(dto.overdueRemindHours ?? 24);
 }
 
 async function loadAll(): Promise<void> {
@@ -152,8 +200,41 @@ function toggleFormRole(role: UserRole): void {
 async function saveUserForm(): Promise<void> {
   errorMsg.value = '';
   successMsg.value = '';
-  if (!userForm.realName.trim()) {
-    errorMsg.value = '请填写真实姓名';
+  const realName = userForm.realName.trim();
+  const phone = userForm.phone.trim();
+  const wecomUserId = userForm.wecomUserId.trim();
+
+  if (!editingUserId.value) {
+    const username = userForm.username.trim();
+    if (!USERNAME_REGEX.test(username)) {
+      errorMsg.value = '用户名需为 2–64 位，且仅支持字母、数字及 _.-';
+      return;
+    }
+    if (userForm.password.length < 6 || userForm.password.length > FIELD_MAX_LENGTH.password) {
+      errorMsg.value = '初始密码长度需在 6–128 位之间';
+      return;
+    }
+  } else if (
+    userForm.password &&
+    (userForm.password.length < 6 || userForm.password.length > FIELD_MAX_LENGTH.password)
+  ) {
+    errorMsg.value = '重置密码长度需在 6–128 位之间';
+    return;
+  }
+
+  if (!realName || realName.length > FIELD_MAX_LENGTH.personName) {
+    errorMsg.value = `请填写真实姓名（不超过 ${FIELD_MAX_LENGTH.personName} 字）`;
+    return;
+  }
+  if (phone) {
+    const phoneErr = validateChinaMobile(phone);
+    if (phoneErr) {
+      errorMsg.value = phoneErr;
+      return;
+    }
+  }
+  if (wecomUserId && !WECOM_USER_ID_REGEX.test(wecomUserId)) {
+    errorMsg.value = '企业微信 UserID 仅支持字母、数字及 _.@-（不超过 64 位）';
     return;
   }
   if (userForm.roles.length === 0) {
@@ -165,9 +246,9 @@ async function saveUserForm(): Promise<void> {
   try {
     if (editingUserId.value) {
       const payload: Record<string, unknown> = {
-        realName: userForm.realName.trim(),
-        phone: userForm.phone.trim() || null,
-        wecomUserId: userForm.wecomUserId.trim() || null,
+        realName,
+        phone: phone || null,
+        wecomUserId: wecomUserId || null,
         roles: [...userForm.roles],
         isActive: userForm.isActive,
       };
@@ -184,19 +265,14 @@ async function saveUserForm(): Promise<void> {
       usersList.value = usersList.value.map((u) => (u.id === res.user.id ? res.user : u));
       successMsg.value = `已更新账号 ${res.user.realName}`;
     } else {
-      if (!userForm.username.trim() || userForm.password.length < 6) {
-        errorMsg.value = '新建账号需填写用户名且密码至少 6 位';
-        saving.value = false;
-        return;
-      }
       const res = await apiFetch<{ user: UserDTO }>('/api/users', {
         method: 'POST',
         body: JSON.stringify({
           username: userForm.username.trim(),
           password: userForm.password,
-          realName: userForm.realName.trim(),
-          phone: userForm.phone.trim() || null,
-          wecomUserId: userForm.wecomUserId.trim() || null,
+          realName,
+          phone: phone || null,
+          wecomUserId: wecomUserId || null,
           roles: [...userForm.roles],
           isActive: userForm.isActive,
         }),
@@ -247,22 +323,63 @@ async function revokeUserTokens(u: UserDTO): Promise<void> {
 async function saveSettings(): Promise<void> {
   errorMsg.value = '';
   successMsg.value = '';
+
+  const companyName = settingsForm.companyName.trim();
+  const publicBaseUrl = settingsForm.publicBaseUrl.trim();
+  const wecomCorpId = settingsForm.wecomCorpId.trim();
+  const wecomAgentId = settingsForm.wecomAgentId.trim();
+  const wecomSecret = settingsForm.wecomSecret.trim();
+  const wecomWebhookUrl = settingsForm.wecomWebhookUrl.trim();
+
+  if (!companyName || companyName.length > FIELD_MAX_LENGTH.companyName) {
+    errorMsg.value = `公司抬头不能为空且不能超过 ${FIELD_MAX_LENGTH.companyName} 字`;
+    return;
+  }
+  if (publicBaseUrl) {
+    const baseUrlErr = validateHttpUrl(publicBaseUrl, '公开访问地址');
+    if (baseUrlErr) {
+      errorMsg.value = baseUrlErr;
+      return;
+    }
+  }
+  const overdueCheck = validateOverdueRemindHours(settingsForm.overdueRemindHoursInput);
+  if (overdueCheck.error) {
+    errorMsg.value = overdueCheck.error;
+    return;
+  }
+  if (wecomWebhookUrl) {
+    const webhookErr = validateHttpUrl(wecomWebhookUrl, 'Webhook 地址');
+    if (webhookErr) {
+      errorMsg.value = webhookErr;
+      return;
+    }
+  }
+  if (settingsForm.notifyChannel === 'wecom') {
+    if (!wecomCorpId || !wecomAgentId || (!wecomSecret && !settingsForm.wecomSecretConfigured)) {
+      errorMsg.value = '启用企业微信应用消息时，CorpID、AgentId 和 Secret 均不能为空';
+      return;
+    }
+  } else if (settingsForm.notifyChannel === 'webhook' && !wecomWebhookUrl) {
+    errorMsg.value = '启用企业微信群机器人 Webhook 时，Webhook 地址不能为空';
+    return;
+  }
+
   saving.value = true;
   try {
     const payload: Record<string, unknown> = {
-      companyName: settingsForm.companyName.trim(),
+      companyName,
       defaultPaperSize: settingsForm.defaultPaperSize,
       allowSelfApproval: settingsForm.allowSelfApproval,
       showReprintWatermarkByDefault: settingsForm.showReprintWatermarkByDefault,
       notifyChannel: settingsForm.notifyChannel,
-      wecomCorpId: settingsForm.wecomCorpId.trim(),
-      wecomAgentId: settingsForm.wecomAgentId.trim(),
-      wecomWebhookUrl: settingsForm.wecomWebhookUrl.trim(),
-      publicBaseUrl: settingsForm.publicBaseUrl.trim(),
-      overdueRemindHours: Number(settingsForm.overdueRemindHours) || 0,
+      wecomCorpId,
+      wecomAgentId,
+      wecomWebhookUrl,
+      publicBaseUrl,
+      overdueRemindHours: overdueCheck.hours,
     };
-    if (settingsForm.wecomSecret.trim()) {
-      payload.wecomSecret = settingsForm.wecomSecret.trim();
+    if (wecomSecret) {
+      payload.wecomSecret = wecomSecret;
     }
 
     const updated = await apiFetch<SystemSettingsDTO>('/api/settings', {
@@ -283,18 +400,33 @@ async function saveSettings(): Promise<void> {
 async function handleVerifyFilePicked(event: Event): Promise<void> {
   const input = event.target as HTMLInputElement;
   const file = input.files?.[0];
+  input.value = '';
   if (!file) return;
+  errorMsg.value = '';
+  if (file.size > MAX_VERIFY_FILE_BYTES) {
+    errorMsg.value = '校验文件大小不能超过 64KB';
+    return;
+  }
   verifyFilename.value = file.name;
   verifyContent.value = await file.text();
-  input.value = '';
 }
 
 async function uploadVerifyFile(): Promise<void> {
   errorMsg.value = '';
   successMsg.value = '';
   verifyResultPath.value = '';
-  if (!verifyFilename.value.trim() || !verifyContent.value) {
+  const trimmedFilename = verifyFilename.value.trim();
+  if (!trimmedFilename || !verifyContent.value) {
     errorMsg.value = '请填写校验文件名（WW_verify_*.txt）与文本内容';
+    return;
+  }
+  if (!VERIFY_FILENAME_REGEX.test(trimmedFilename)) {
+    errorMsg.value = '校验文件名必须符合 WW_verify_<字母数字下划线短横线>.txt 格式';
+    return;
+  }
+  const byteLen = new TextEncoder().encode(verifyContent.value).byteLength;
+  if (byteLen > MAX_VERIFY_FILE_BYTES) {
+    errorMsg.value = '校验文件内容不能超过 64KB';
     return;
   }
   saving.value = true;
@@ -304,7 +436,7 @@ async function uploadVerifyFile(): Promise<void> {
       {
         method: 'POST',
         body: JSON.stringify({
-          filename: verifyFilename.value.trim(),
+          filename: trimmedFilename,
           content: verifyContent.value,
         }),
       },
@@ -440,7 +572,10 @@ onMounted(() => {
             <span class="block text-xs text-slate-700">登录用户名 *</span>
             <input
               v-model="userForm.username"
+              data-testid="user-username-input"
               type="text"
+              :maxlength="FIELD_MAX_LENGTH.username"
+              placeholder="2–64 位字母/数字/_.-"
               class="w-full px-2.5 py-1.5 text-xs border border-surface-border rounded-sm bg-white"
             />
           </label>
@@ -448,7 +583,9 @@ onMounted(() => {
             <span class="block text-xs text-slate-700">真实姓名 *</span>
             <input
               v-model="userForm.realName"
+              data-testid="user-realname-input"
               type="text"
+              :maxlength="FIELD_MAX_LENGTH.personName"
               class="w-full px-2.5 py-1.5 text-xs border border-surface-border rounded-sm bg-white"
             />
           </label>
@@ -458,23 +595,34 @@ onMounted(() => {
             </span>
             <input
               v-model="userForm.password"
+              data-testid="user-password-input"
               type="password"
+              :maxlength="FIELD_MAX_LENGTH.password"
               class="w-full px-2.5 py-1.5 text-xs border border-surface-border rounded-sm bg-white"
             />
           </label>
           <label class="block space-y-1">
             <span class="block text-xs text-slate-700">手机号</span>
             <input
-              v-model="userForm.phone"
-              type="text"
-              class="w-full px-2.5 py-1.5 text-xs border border-surface-border rounded-sm bg-white"
+              :value="userForm.phone"
+              data-testid="user-phone-input"
+              type="tel"
+              inputmode="numeric"
+              maxlength="11"
+              placeholder="11 位大陆手机号（选填）"
+              class="w-full px-2.5 py-1.5 text-xs border border-surface-border rounded-sm bg-white tabular-nums"
+              @keydown="handlePhoneKeydown"
+              @input="handlePhoneInput"
             />
           </label>
           <label class="block space-y-1">
             <span class="block text-xs text-slate-700">企业微信 UserID</span>
             <input
               v-model="userForm.wecomUserId"
+              data-testid="user-wecom-input"
               type="text"
+              :maxlength="FIELD_MAX_LENGTH.wecomUserId"
+              placeholder="选填"
               class="w-full px-2.5 py-1.5 text-xs border border-surface-border rounded-sm bg-white"
             />
           </label>
@@ -508,6 +656,7 @@ onMounted(() => {
           </button>
           <button
             type="button"
+            data-testid="save-user-btn"
             class="min-h-[44px] px-4 py-1.5 text-xs font-semibold text-white bg-brand hover:bg-brand-hover rounded-sm"
             :disabled="saving"
             @click="saveUserForm"
@@ -608,6 +757,7 @@ onMounted(() => {
             v-model="settingsForm.companyName"
             data-testid="setting-company-name"
             type="text"
+            :maxlength="FIELD_MAX_LENGTH.companyName"
             class="w-full px-3 py-2 text-sm border border-surface-border rounded-sm bg-white"
           />
         </label>
@@ -627,7 +777,9 @@ onMounted(() => {
           <span class="block text-xs font-medium text-slate-700">公开访问地址（推送直达链接 & 二维码基址）</span>
           <input
             v-model="settingsForm.publicBaseUrl"
+            data-testid="setting-public-base-url"
             type="url"
+            :maxlength="FIELD_MAX_LENGTH.url"
             placeholder="例如：https://cw.example.com 或 http://192.168.1.50:5173"
             class="w-full px-3 py-2 text-sm border border-surface-border rounded-sm bg-white font-mono"
           />
@@ -676,6 +828,7 @@ onMounted(() => {
             <span class="block text-xs font-medium text-slate-700">当前推送渠道</span>
             <select
               v-model="settingsForm.notifyChannel"
+              data-testid="setting-notify-channel"
               class="w-full px-3 py-2 text-sm border border-surface-border rounded-sm bg-white"
             >
               <option value="mock">模拟企微推送（局域网演示与扫码）</option>
@@ -685,13 +838,17 @@ onMounted(() => {
           </label>
 
           <label class="block space-y-1">
-            <span class="block text-xs font-medium text-slate-700">超时自动催办阈值（小时，0 为关闭）</span>
+            <span class="block text-xs font-medium text-slate-700">超时自动催办阈值（小时，0–720，0 为关闭）</span>
             <input
-              v-model.number="settingsForm.overdueRemindHours"
-              type="number"
-              min="0"
-              max="720"
+              :value="settingsForm.overdueRemindHoursInput"
+              data-testid="setting-overdue-hours"
+              type="text"
+              inputmode="numeric"
+              maxlength="3"
+              placeholder="0–720"
               class="w-full px-3 py-2 text-sm border border-surface-border rounded-sm bg-white tabular-nums"
+              @keydown="handleOverdueHoursKeydown"
+              @input="handleOverdueHoursInput"
             />
           </label>
         </div>
@@ -701,28 +858,34 @@ onMounted(() => {
           class="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3.5 bg-slate-50 border border-surface-border rounded"
         >
           <label class="block space-y-1">
-            <span class="block text-xs font-medium text-slate-700">CorpID</span>
+            <span class="block text-xs font-medium text-slate-700">CorpID *</span>
             <input
               v-model="settingsForm.wecomCorpId"
+              data-testid="setting-wecom-corp-id"
               type="text"
+              :maxlength="FIELD_MAX_LENGTH.wecomCorpId"
               class="w-full px-2.5 py-1.5 text-xs border border-surface-border rounded-sm bg-white font-mono"
             />
           </label>
           <label class="block space-y-1">
-            <span class="block text-xs font-medium text-slate-700">AgentId</span>
+            <span class="block text-xs font-medium text-slate-700">AgentId *</span>
             <input
               v-model="settingsForm.wecomAgentId"
+              data-testid="setting-wecom-agent-id"
               type="text"
+              :maxlength="FIELD_MAX_LENGTH.wecomAgentId"
               class="w-full px-2.5 py-1.5 text-xs border border-surface-border rounded-sm bg-white font-mono"
             />
           </label>
           <label class="block space-y-1">
             <span class="block text-xs font-medium text-slate-700">
-              Secret {{ settingsForm.wecomSecretConfigured ? '（已配置，留空保持）' : '' }}
+              Secret {{ settingsForm.wecomSecretConfigured ? '（已配置，留空保持）' : '*' }}
             </span>
             <input
               v-model="settingsForm.wecomSecret"
+              data-testid="setting-wecom-secret"
               type="password"
+              :maxlength="FIELD_MAX_LENGTH.wecomSecret"
               placeholder="输入新 Secret"
               class="w-full px-2.5 py-1.5 text-xs border border-surface-border rounded-sm bg-white font-mono"
             />
@@ -734,10 +897,12 @@ onMounted(() => {
           class="p-3.5 bg-slate-50 border border-surface-border rounded"
         >
           <label class="block space-y-1">
-            <span class="block text-xs font-medium text-slate-700">企业微信群 Webhook URL</span>
+            <span class="block text-xs font-medium text-slate-700">企业微信群 Webhook URL *</span>
             <input
               v-model="settingsForm.wecomWebhookUrl"
+              data-testid="setting-wecom-webhook"
               type="url"
+              :maxlength="FIELD_MAX_LENGTH.url"
               placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=..."
               class="w-full px-2.5 py-1.5 text-xs border border-surface-border rounded-sm bg-white font-mono"
             />
@@ -747,6 +912,7 @@ onMounted(() => {
         <div class="flex justify-end">
           <button
             type="button"
+            data-testid="save-notify-settings-btn"
             class="min-h-[44px] px-5 py-2 text-sm font-semibold text-white bg-brand hover:bg-brand-hover rounded-sm"
             :disabled="saving"
             @click="saveSettings"
@@ -771,6 +937,7 @@ onMounted(() => {
               v-model="verifyFilename"
               data-testid="verify-filename-input"
               type="text"
+              :maxlength="FIELD_MAX_LENGTH.verifyFilename"
               placeholder="WW_verify_xxxxxxxx.txt"
               class="w-full px-3 py-2 text-xs border border-surface-border rounded-sm bg-white font-mono"
             />

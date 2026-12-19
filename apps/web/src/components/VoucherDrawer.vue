@@ -1,6 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
-import { formatCentsToYuan, type VoucherDTO } from '@caiwutong/shared';
+import {
+  FIELD_MAX_LENGTH,
+  formatCentsToYuan,
+  validateAttachmentFileMeta,
+  type VoucherDTO,
+} from '@caiwutong/shared';
 import { ApiError, apiFetch, apiFetchRaw } from '../lib/api';
 import { useAuthStore } from '../lib/auth-store';
 import {
@@ -190,7 +195,20 @@ function closeDrawer(): void {
 
 function handleReceiptChange(event: Event): void {
   const input = event.target as HTMLInputElement;
-  receiptFile.value = input.files?.[0] ?? null;
+  const file = input.files?.[0] ?? null;
+  if (!file) {
+    receiptFile.value = null;
+    return;
+  }
+  const fileErr = validateAttachmentFileMeta(file);
+  if (fileErr) {
+    errorMsg.value = fileErr;
+    receiptFile.value = null;
+    input.value = '';
+    return;
+  }
+  errorMsg.value = '';
+  receiptFile.value = file;
 }
 
 async function submitFinanceReview(action: 'approve' | 'reject'): Promise<void> {
@@ -678,6 +696,7 @@ function paymentMethodText(value: unknown): string {
                 id="finance-review-comment"
                 v-model="reviewComment"
                 rows="2"
+                :maxlength="FIELD_MAX_LENGTH.comment"
                 placeholder="填写核票备注或驳回原因..."
                 class="w-full px-2.5 py-1.5 text-xs bg-white border border-surface-border rounded-sm"
               />
@@ -747,6 +766,7 @@ function paymentMethodText(value: unknown): string {
                   id="payment-ref-no"
                   v-model="paymentRefNo"
                   type="text"
+                  :maxlength="FIELD_MAX_LENGTH.paymentRefNo"
                   placeholder="例如：CCB-20261218-01"
                   class="w-full px-2.5 py-1.5 text-xs bg-white border border-surface-border rounded-sm"
                 />
@@ -774,6 +794,7 @@ function paymentMethodText(value: unknown): string {
                 id="payment-comment"
                 v-model="paymentComment"
                 type="text"
+                :maxlength="FIELD_MAX_LENGTH.comment"
                 placeholder="填写网银回单备注或退款确认说明..."
                 class="w-full px-2.5 py-1.5 text-xs bg-white border border-surface-border rounded-sm"
               />

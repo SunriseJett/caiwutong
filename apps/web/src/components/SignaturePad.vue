@@ -12,11 +12,15 @@ const props = withDefaults(
     title?: string;
     submitting?: boolean;
     errorMessage?: string;
+    lastSignatureDataUrl?: string;
+    lastSignatureHint?: string;
   }>(),
   {
     title: '手写签批确认',
     submitting: false,
     errorMessage: '',
+    lastSignatureDataUrl: '',
+    lastSignatureHint: '',
   },
 );
 
@@ -32,6 +36,7 @@ const canvasWrapRef = ref<HTMLDivElement | null>(null);
 const canvasRef = ref<HTMLCanvasElement | null>(null);
 
 const hasInk = ref(false);
+const usingLast = ref(false);
 let activePointerId: number | null = null;
 let strokePoints: Point[] = [];
 let logicalWidth = 640;
@@ -127,7 +132,7 @@ function configureStrokeStyle(ctx: CanvasRenderingContext2D): void {
 }
 
 function handlePointerDown(event: PointerEvent): void {
-  if (props.submitting) return;
+  if (props.submitting || usingLast.value) return;
   if (event.pointerType === 'mouse' && event.button !== 0) return;
 
   const canvas = canvasRef.value;
@@ -230,6 +235,14 @@ function clearCanvas(): void {
   activePointerId = null;
   strokePoints = [];
   hasInk.value = false;
+  usingLast.value = false;
+  emit('clear-error');
+}
+
+function applyLastSignature(): void {
+  if (props.submitting || !props.lastSignatureDataUrl) return;
+  clearCanvas();
+  usingLast.value = true;
   emit('clear-error');
 }
 
@@ -293,7 +306,12 @@ function exportTrimmedPngDataUrl(): string | null {
 }
 
 function handleConfirm(): void {
-  if (!hasInk.value || props.submitting) return;
+  if (props.submitting) return;
+  if (usingLast.value && props.lastSignatureDataUrl) {
+    emit('confirm', props.lastSignatureDataUrl);
+    return;
+  }
+  if (!hasInk.value) return;
   const dataUrl = exportTrimmedPngDataUrl();
   if (!dataUrl) {
     hasInk.value = false;
@@ -369,15 +387,40 @@ onUnmounted(() => {
             请在下方白色签名区手写签名（支持横屏大字书写，提交将自动裁剪透明空白边距）
           </p>
         </div>
+      </header>
+
+      <div
+        v-if="lastSignatureDataUrl"
+        data-testid="sig-last-card"
+        class="mx-3 mt-3 px-3 py-2 flex items-center gap-3 border border-surface-border rounded-sm bg-slate-50 shrink-0"
+      >
+        <img
+          :src="lastSignatureDataUrl"
+          alt="上次签名"
+          class="h-10 w-auto max-w-[140px] object-contain bg-white border border-surface-border rounded-sm"
+        />
+        <div class="min-w-0">
+          <div class="text-xs font-semibold text-slate-800">上次签名</div>
+          <div v-if="lastSignatureHint" class="text-[11px] text-slate-500 truncate">
+            {{ lastSignatureHint }}
+          </div>
+        </div>
         <button
           type="button"
-          class="min-h-[44px] min-w-[44px] px-3 text-xs font-medium text-slate-600 hover:text-slate-900 border border-surface-border rounded-sm bg-white"
+          data-testid="sig-use-last-btn"
+          :aria-pressed="usingLast"
           :disabled="submitting"
-          @click="handleCancel"
+          class="ml-auto min-h-[44px] px-4 py-2 text-sm font-semibold rounded-sm shrink-0 disabled:opacity-45 disabled:cursor-not-allowed"
+          :class="
+            usingLast
+              ? 'text-white bg-brand border border-brand'
+              : 'text-brand bg-white border border-brand hover:bg-brand-light'
+          "
+          @click="applyLastSignature"
         >
-          关闭
+          {{ usingLast ? '已使用上次签字 ✓' : '使用上次签字' }}
         </button>
-      </header>
+      </div>
 
       <div
         v-if="errorMessage"
@@ -393,7 +436,7 @@ onUnmounted(() => {
         class="relative flex-1 min-h-[220px] m-3 rounded border-2 border-dashed border-slate-300 bg-white overflow-hidden"
       >
         <div
-          v-if="!hasInk"
+          v-if="!hasInk && !usingLast"
           class="pointer-events-none absolute inset-0 flex items-center justify-center text-sm text-slate-400 select-none"
           aria-hidden="true"
         >
@@ -410,6 +453,17 @@ onUnmounted(() => {
           @pointercancel="finishPointerStroke"
           @lostpointercapture="finishPointerStroke"
         />
+        <div
+          v-if="usingLast"
+          data-testid="sig-last-preview"
+          class="absolute inset-0 flex items-center justify-center bg-white p-6"
+        >
+          <img
+            :src="lastSignatureDataUrl"
+            alt="上次签名预览"
+            class="max-w-full max-h-full object-contain"
+          />
+        </div>
       </div>
 
       <footer class="px-4 py-3 border-t border-surface-border bg-slate-50 flex flex-wrap items-center justify-between gap-3 shrink-0 safe-bottom-bar">
@@ -436,7 +490,7 @@ onUnmounted(() => {
             type="button"
             data-testid="sig-confirm-btn"
             class="min-h-[44px] px-5 py-2 text-sm font-semibold text-white bg-brand hover:bg-brand-hover rounded-sm disabled:opacity-45 disabled:cursor-not-allowed"
-            :disabled="!hasInk || submitting"
+            :disabled="(!hasInk && !usingLast) || submitting"
             @click="handleConfirm"
           >
             {{ submitting ? '提交签字中...' : '确认签字' }}

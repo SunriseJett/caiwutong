@@ -668,12 +668,12 @@ describe('1:1 mm Print Engine, Security, ChromiumPool & pdf-lib Attachment Merge
           type: 'expense',
           department: '行政部',
           title: '损坏与缺失附件打印测试',
-          occurredDate: '2026-12-20',
+          occurredDate: '2026-12-10',
           items: [
             {
               category: '办公费',
               description: '测试',
-              itemDate: '2026-12-20',
+              itemDate: '2026-12-10',
               amountCents: 1000,
             },
           ],
