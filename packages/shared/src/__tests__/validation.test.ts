@@ -15,11 +15,13 @@ import {
 } from '../constraints.js';
 import {
   addYearsClamped,
+  formatDateTimeLocalString,
   getMaxRepayDateString,
   getTodayDateString,
   isValidCalendarDate,
   validateExpectedRepayDate,
   validateHistoricalDate,
+  validatePrintTimestampOverride,
 } from '../date.js';
 import {
   bossSignSchema,
@@ -36,7 +38,7 @@ describe('validation schemas', () => {
   it('enforces items >= 1 and amountCents > 0 on createVoucherSchema', () => {
     const emptyItems = createVoucherSchema.safeParse({
       type: 'expense',
-      department: '行政人事',
+      department: '综合部',
       title: '办公用品采购',
       occurredDate: '2026-12-18',
       items: [],
@@ -46,7 +48,7 @@ describe('validation schemas', () => {
 
     const zeroAmount = createVoucherSchema.safeParse({
       type: 'expense',
-      department: '行政人事',
+      department: '综合部',
       title: '办公用品采购',
       occurredDate: '2026-12-18',
       items: [
@@ -63,7 +65,7 @@ describe('validation schemas', () => {
 
     const validExpense = createVoucherSchema.safeParse({
       type: 'expense',
-      department: '行政人事',
+      department: '综合部',
       title: '办公用品采购',
       occurredDate: '2026-12-18',
       items: [
@@ -429,5 +431,133 @@ describe('validation schemas', () => {
     expect(
       updateSettingsSchema.safeParse({ publicBaseUrl: 'javascript:alert(1)' }).success,
     ).toBe(false);
+  });
+
+  it('validates corporate_transfer and other voucher types cleanly without affecting existing types', () => {
+    const baseItem = {
+      category: '采购货款',
+      description: '服务器采购尾款',
+      itemDate: '2026-12-18',
+      amountCents: 500000,
+    };
+
+    // corporate_transfer missing payee/bank/account fails
+    expect(
+      createVoucherSchema.safeParse({
+        type: 'corporate_transfer',
+        department: '研发部',
+        title: '缺对公收款信息',
+        occurredDate: '2026-12-18',
+        items: [baseItem],
+        formData: {},
+      }).success,
+    ).toBe(false);
+
+    expect(
+      createVoucherSchema.safeParse({
+        type: 'corporate_transfer',
+        department: '研发部',
+        title: '对公账号格式错误',
+        occurredDate: '2026-12-18',
+        items: [baseItem],
+        formData: {
+          payeeName: '星辰科技有限公司',
+          bankName: '招商银行高新支行',
+          bankAccount: '1234',
+        },
+      }).success,
+    ).toBe(false);
+
+    // Valid corporate_transfer passes
+    expect(
+      createVoucherSchema.safeParse({
+        type: 'corporate_transfer',
+        department: '研发部',
+        title: '年度云服务器对公转账',
+        occurredDate: '2026-12-18',
+        items: [baseItem],
+        formData: {
+          payeeName: '星辰科技有限公司',
+          bankName: '招商银行高新支行',
+          bankAccount: '7559 0123 4567 890',
+          contractNo: 'HT-2026-088',
+          remark: '季度结算',
+        },
+      }).success,
+    ).toBe(true);
+
+    // Valid other voucher passes
+    expect(
+      createVoucherSchema.safeParse({
+        type: 'other',
+        department: '综合部',
+        title: '园区门禁卡押金申请',
+        occurredDate: '2026-12-18',
+        items: [
+          {
+            category: '押金/保证金',
+            description: '新员工门禁卡押金',
+            itemDate: '2026-12-18',
+            amountCents: 30000,
+          },
+        ],
+        formData: {
+          handlerName: '张敏',
+          otherCategory: '押金/保证金',
+          remark: '离职可退',
+        },
+      }).success,
+    ).toBe(true);
+
+    // Oversized otherCategory (> 60) rejected
+    expect(
+      createVoucherSchema.safeParse({
+        type: 'other',
+        department: '综合部',
+        title: '超长事项分类',
+        occurredDate: '2026-12-18',
+        items: [
+          {
+            category: '其他事项',
+            description: '测试',
+            itemDate: '2026-12-18',
+            amountCents: 1000,
+          },
+        ],
+        formData: { otherCategory: '类'.repeat(61) },
+      }).success,
+    ).toBe(false);
+  });
+
+  it('formats and validates print timestamp overrides within 2018-01-01..now', () => {
+    const fixedNow = new Date('2026-12-21T03:00:00.000Z'); // 2026-12-21 11:00 Asia/Shanghai
+    expect(formatDateTimeLocalString('2026-12-18T16:20:00.000Z', 'Asia/Shanghai')).toBe(
+      '2026-12-19T00:20',
+    );
+    expect(formatDateTimeLocalString(null)).toBe('');
+
+    expect(
+      validatePrintTimestampOverride('2026-12-19T09:30', '财务审核时间', fixedNow, 'Asia/Shanghai'),
+    ).toEqual({ value: '2026-12-19 09:30', error: null });
+    expect(
+      validatePrintTimestampOverride('2026-12-21 11:00', '总经理审批时间', fixedNow, 'Asia/Shanghai'),
+    ).toEqual({ value: '2026-12-21 11:00', error: null });
+
+    expect(
+      validatePrintTimestampOverride('2026-12-21 11:01', '总经理审批时间', fixedNow, 'Asia/Shanghai')
+        .error,
+    ).toContain('不能晚于当前时间');
+    expect(
+      validatePrintTimestampOverride('2017-12-31 23:59', '财务审核时间', fixedNow, 'Asia/Shanghai')
+        .error,
+    ).toContain('不能早于 2018-01-01 00:00');
+    expect(
+      validatePrintTimestampOverride('2026-02-30 10:00', '财务审核时间', fixedNow, 'Asia/Shanghai')
+        .error,
+    ).not.toBeNull();
+    expect(
+      validatePrintTimestampOverride('2026-12-19 25:00', '财务审核时间', fixedNow, 'Asia/Shanghai')
+        .error,
+    ).not.toBeNull();
   });
 });

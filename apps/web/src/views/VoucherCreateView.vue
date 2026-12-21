@@ -64,12 +64,14 @@ interface QueuedAttachment {
   previewUrl?: string;
 }
 
-const DEPARTMENT_OPTIONS = ['人事部', '行政部', '财务部', '研发部'] as const;
+const DEPARTMENT_OPTIONS = ['综合部', '行政部', '财务部', '研发部'] as const;
 
 const DEFAULT_CATEGORIES: Record<VoucherType, string[]> = {
   expense: ['办公费', '招待费', '邮电通讯费', '水电物业费', '其他费用'],
   travel: ['交通费', '住宿费', '出差补贴', '餐饮费', '其他差旅费'],
   payment: ['员工借款', '采购货款', '服务外包费', '租金/押金', '其他付款'],
+  corporate_transfer: ['采购货款', '服务外包费', '房租物业费', '广告推广费', '其他对公款项'],
+  other: ['杂项支出', '押金/保证金', '税费/规费', '补贴/福利', '其他事项'],
 };
 
 const route = useRoute();
@@ -117,8 +119,12 @@ const isEditPage = computed(
   () => route.name === 'voucher-edit' || Boolean(routeEditId.value),
 );
 
+function getDefaultDepartment(): string {
+  return auth.hasRole('finance') ? '财务部' : DEPARTMENT_OPTIONS[0];
+}
+
 const title = ref('');
-const department = ref<string>(DEPARTMENT_OPTIONS[0]);
+const department = ref<string>(getDefaultDepartment());
 const departmentOptions = computed<string[]>(() => {
   const current = department.value.trim();
   if (current && !(DEPARTMENT_OPTIONS as readonly string[]).includes(current)) {
@@ -146,11 +152,24 @@ const travelRemark = ref('');
 // Payment specific
 const paymentType = ref<'员工借款' | '对公付款'>('员工借款');
 const payeeName = ref('');
-const paymentMethod = ref<'bank_transfer' | 'online_banking' | 'cash'>('bank_transfer');
+const paymentMethod = ref<'bank_transfer' | 'online_banking' | 'cash'>('online_banking');
+const hasLegacyBankTransferMethod = ref(false);
 const bankName = ref('');
 const bankAccount = ref('');
 const expectedRepayDate = ref('');
 const paymentRemark = ref('');
+
+// Corporate transfer specific
+const transferPayeeName = ref('');
+const transferBankName = ref('');
+const transferBankAccount = ref('');
+const transferContractNo = ref('');
+const transferRemark = ref('');
+
+// Other specific
+const otherHandlerName = ref(auth.user.value?.realName ?? '');
+const otherCategory = ref('');
+const otherRemark = ref('');
 
 const items = ref<DraftItemRow[]>([createEmptyItem('expense')]);
 const uploadedAttachments = ref<AttachmentDTO[]>([]);
@@ -282,6 +301,19 @@ function handleBankAccountBlur(): void {
   bankAccount.value = sanitizeBankAccountInput(bankAccount.value).trim();
 }
 
+function handleTransferBankAccountInput(event: Event): void {
+  const input = event.target as HTMLInputElement;
+  const sanitized = sanitizeBankAccountInput(input.value);
+  transferBankAccount.value = sanitized;
+  if (input.value !== sanitized) {
+    input.value = sanitized;
+  }
+}
+
+function handleTransferBankAccountBlur(): void {
+  transferBankAccount.value = sanitizeBankAccountInput(transferBankAccount.value).trim();
+}
+
 let hydratingForm = false;
 watch(
   [startDate, endDate],
@@ -358,6 +390,9 @@ function switchType(nextType: VoucherType): void {
   if (nextType === 'expense' && !actualClaimant.value.trim()) {
     actualClaimant.value = auth.user.value?.realName ?? '';
   }
+  if (nextType === 'other' && !otherHandlerName.value.trim()) {
+    otherHandlerName.value = auth.user.value?.realName ?? '';
+  }
 }
 
 function addItemRow(): void {
@@ -383,8 +418,10 @@ function handleLoanSelectionChange(): void {
 }
 
 async function loadPaidLoanVouchers(): Promise<void> {
+  const requestUserId = auth.user.value?.id;
   try {
-    const res = await apiFetch<VoucherListResponse>('/api/vouchers?type=payment&status=paid&mine=true');
+    const res = await apiFetch<VoucherListResponse>('/api/vouchers?type=payment&status=approved&mine=true');
+    if (auth.user.value?.id !== requestUserId) return;
     paidLoanVouchers.value = res.items.filter((v) => {
       const pt = v.formData?.['paymentType'];
       return pt === 'loan' || pt === '员工借款' || pt === undefined;
@@ -395,8 +432,10 @@ async function loadPaidLoanVouchers(): Promise<void> {
 }
 
 async function loadMyVouchers(): Promise<void> {
+  const requestUserId = auth.user.value?.id;
   try {
     const res = await apiFetch<VoucherListResponse>('/api/vouchers?mine=true');
+    if (auth.user.value?.id !== requestUserId) return;
     myVouchers.value = res.items;
   } catch {
     // Non-blocking lookup
@@ -431,17 +470,32 @@ function populateFromVoucher(v: VoucherDTO): void {
       const preCents = typeof fd['preBorrowedCents'] === 'number' ? fd['preBorrowedCents'] : 0;
       preBorrowedYuan.value = `${Math.floor(preCents / 100)}.${String(preCents % 100).padStart(2, '0')}`;
       travelRemark.value = String(fd['remark'] ?? '');
-    } else {
+    } else if (v.type === 'payment') {
       const rawPt = fd['paymentType'];
       paymentType.value = rawPt === 'vendor_payment' || rawPt === '对公付款' ? '对公付款' : '员工借款';
       payeeName.value = String(fd['payeeName'] ?? '');
       const rawPm = fd['paymentMethod'];
-      paymentMethod.value =
-        rawPm === 'online_banking' || rawPm === 'cash' ? rawPm : 'bank_transfer';
+      if (rawPm === 'bank_transfer') {
+        hasLegacyBankTransferMethod.value = true;
+        paymentMethod.value = 'bank_transfer';
+      } else {
+        hasLegacyBankTransferMethod.value = false;
+        paymentMethod.value = rawPm === 'cash' ? 'cash' : 'online_banking';
+      }
       bankName.value = String(fd['bankName'] ?? '');
       bankAccount.value = String(fd['bankAccount'] ?? '');
       expectedRepayDate.value = String(fd['expectedRepayDate'] ?? '');
       paymentRemark.value = String(fd['remark'] ?? '');
+    } else if (v.type === 'corporate_transfer') {
+      transferPayeeName.value = String(fd['payeeName'] ?? '');
+      transferBankName.value = String(fd['bankName'] ?? '');
+      transferBankAccount.value = String(fd['bankAccount'] ?? '');
+      transferContractNo.value = String(fd['contractNo'] ?? '');
+      transferRemark.value = String(fd['remark'] ?? '');
+    } else {
+      otherHandlerName.value = String(fd['handlerName'] ?? v.applicantName ?? '');
+      otherCategory.value = String(fd['otherCategory'] ?? '');
+      otherRemark.value = String(fd['remark'] ?? '');
     }
 
     items.value =
@@ -486,7 +540,7 @@ async function loadVoucherForEdit(id: string): Promise<void> {
   }
 }
 
-function resetForm(): void {
+function resetFormState(redirectToNew: boolean): void {
   hydratingForm = true;
   try {
     editingId.value = null;
@@ -495,7 +549,7 @@ function resetForm(): void {
     editingStatus.value = null;
     editingRejectReason.value = '';
     title.value = '';
-    department.value = DEPARTMENT_OPTIONS[0];
+    department.value = getDefaultDepartment();
     occurredDate.value = getTodayDateString();
     actualClaimant.value = auth.user.value?.realName ?? '';
     expenseRemark.value = '';
@@ -510,21 +564,34 @@ function resetForm(): void {
     travelRemark.value = '';
     paymentType.value = '员工借款';
     payeeName.value = '';
-    paymentMethod.value = 'bank_transfer';
+    paymentMethod.value = 'online_banking';
+    hasLegacyBankTransferMethod.value = false;
     bankName.value = '';
     bankAccount.value = '';
     expectedRepayDate.value = '';
     paymentRemark.value = '';
+    transferPayeeName.value = '';
+    transferBankName.value = '';
+    transferBankAccount.value = '';
+    transferContractNo.value = '';
+    transferRemark.value = '';
+    otherHandlerName.value = auth.user.value?.realName ?? '';
+    otherCategory.value = '';
+    otherRemark.value = '';
     items.value = [createEmptyItem(activeType.value)];
     uploadedAttachments.value = [];
     duplicateWarning.value = false;
     clearQueuedAttachments();
-    if (route.name === 'voucher-edit' || Boolean(route.query.edit)) {
+    if (redirectToNew && (route.name === 'voucher-edit' || Boolean(route.query.edit))) {
       void router.replace({ path: '/vouchers/new' });
     }
   } finally {
     hydratingForm = false;
   }
+}
+
+function resetForm(): void {
+  resetFormState(true);
 }
 
 async function processIncomingFiles(files: File[]): Promise<void> {
@@ -809,7 +876,7 @@ function buildValidatedPayload(): {
       attachmentCount: uploadedAttachments.value.length + queuedAttachments.value.length,
       remark: travelRemark.value.trim(),
     };
-  } else {
+  } else if (activeType.value === 'payment') {
     const trimmedPayee = payeeName.value.trim();
     const trimmedBankName = bankName.value.trim();
     const trimmedBankAccount = bankAccount.value.trim();
@@ -823,8 +890,9 @@ function buildValidatedPayload(): {
       errorMsg.value = `收款人/单位名称不能超过 ${FIELD_MAX_LENGTH.payeeName} 字`;
       return null;
     }
+    const methodLabel = paymentMethod.value === 'bank_transfer' ? '对公转账' : '网银支付';
     if (requiresBankInfo.value && !trimmedBankName) {
-      errorMsg.value = '对公转账/网银支付必须填写开户银行';
+      errorMsg.value = `${methodLabel}必须填写开户银行`;
       return null;
     }
     if (trimmedBankName.length > FIELD_MAX_LENGTH.bankName) {
@@ -832,7 +900,7 @@ function buildValidatedPayload(): {
       return null;
     }
     if (requiresBankInfo.value && !trimmedBankAccount) {
-      errorMsg.value = '对公转账/网银支付必须填写银行账号';
+      errorMsg.value = `${methodLabel}必须填写银行账号`;
       return null;
     }
     if (trimmedBankAccount) {
@@ -870,6 +938,77 @@ function buildValidatedPayload(): {
       bankAccount: normalizedBankAccount,
       expectedRepayDate: isLoanPayment.value ? expectedRepayDate.value.trim() : '',
       remark: paymentRemark.value.trim(),
+    };
+  } else if (activeType.value === 'corporate_transfer') {
+    const trimmedPayee = transferPayeeName.value.trim();
+    const trimmedBankName = transferBankName.value.trim();
+    const trimmedBankAccount = transferBankAccount.value.trim();
+    const trimmedContractNo = transferContractNo.value.trim();
+    const trimmedRemark = transferRemark.value.trim();
+
+    if (!trimmedPayee) {
+      errorMsg.value = '对公转账单据必须填写收款单位全称';
+      return null;
+    }
+    if (trimmedPayee.length > FIELD_MAX_LENGTH.payeeName) {
+      errorMsg.value = `收款单位全称不能超过 ${FIELD_MAX_LENGTH.payeeName} 字`;
+      return null;
+    }
+    if (!trimmedBankName) {
+      errorMsg.value = '对公转账单据必须填写开户银行';
+      return null;
+    }
+    if (trimmedBankName.length > FIELD_MAX_LENGTH.bankName) {
+      errorMsg.value = `开户银行不能超过 ${FIELD_MAX_LENGTH.bankName} 字`;
+      return null;
+    }
+    if (!trimmedBankAccount) {
+      errorMsg.value = '对公转账单据必须填写对公银行账号';
+      return null;
+    }
+    const bankErr = validateBankAccount(trimmedBankAccount);
+    if (bankErr) {
+      errorMsg.value = bankErr;
+      return null;
+    }
+    if (trimmedContractNo.length > FIELD_MAX_LENGTH.contractNo) {
+      errorMsg.value = `合同/对账单号不能超过 ${FIELD_MAX_LENGTH.contractNo} 字`;
+      return null;
+    }
+    if (trimmedRemark.length > FIELD_MAX_LENGTH.remark) {
+      errorMsg.value = `转账备注不能超过 ${FIELD_MAX_LENGTH.remark} 字`;
+      return null;
+    }
+    formData = {
+      payeeName: trimmedPayee,
+      bankName: trimmedBankName,
+      bankAccount: normalizeBankAccount(trimmedBankAccount),
+      paymentMethod: 'bank_transfer',
+      contractNo: trimmedContractNo,
+      attachmentCount: uploadedAttachments.value.length + queuedAttachments.value.length,
+      remark: trimmedRemark,
+    };
+  } else {
+    const handler = otherHandlerName.value.trim() || auth.user.value?.realName || '';
+    const trimmedCategory = otherCategory.value.trim();
+    const trimmedRemark = otherRemark.value.trim();
+    if (handler.length > FIELD_MAX_LENGTH.personName) {
+      errorMsg.value = `经办人不能超过 ${FIELD_MAX_LENGTH.personName} 字`;
+      return null;
+    }
+    if (trimmedCategory.length > FIELD_MAX_LENGTH.otherCategory) {
+      errorMsg.value = `事项分类不能超过 ${FIELD_MAX_LENGTH.otherCategory} 字`;
+      return null;
+    }
+    if (trimmedRemark.length > FIELD_MAX_LENGTH.remark) {
+      errorMsg.value = `补充说明不能超过 ${FIELD_MAX_LENGTH.remark} 字`;
+      return null;
+    }
+    formData = {
+      handlerName: handler,
+      otherCategory: trimmedCategory,
+      attachmentCount: uploadedAttachments.value.length + queuedAttachments.value.length,
+      remark: trimmedRemark,
     };
   }
 
@@ -1016,6 +1155,34 @@ watch(isEditPage, (editing) => {
   }
 });
 
+watch(
+  () => auth.user.value?.id,
+  (nextUserId, prevUserId) => {
+    if (!nextUserId || nextUserId === prevUserId) {
+      return;
+    }
+    if (!prevUserId) {
+      if (!isEditPage.value && !editingId.value && department.value === DEPARTMENT_OPTIONS[0]) {
+        department.value = getDefaultDepartment();
+      }
+      const realName = auth.user.value?.realName ?? '';
+      if (!actualClaimant.value && realName) actualClaimant.value = realName;
+      if (!actualTraveler.value && realName) actualTraveler.value = realName;
+      if (!otherHandlerName.value && realName) otherHandlerName.value = realName;
+      return;
+    }
+    errorMsg.value = '';
+    successMsg.value = '';
+    paidLoanVouchers.value = [];
+    myVouchers.value = [];
+    resetFormState(false);
+    if (!isEditPage.value && (auth.hasRole('hr') || auth.hasRole('finance'))) {
+      void loadPaidLoanVouchers();
+      void loadMyVouchers();
+    }
+  },
+);
+
 onMounted(() => {
   window.addEventListener('focus', refreshTodayDate);
   document.addEventListener('visibilitychange', handleVisibilityChange);
@@ -1024,6 +1191,9 @@ onMounted(() => {
   }
   if (!actualTraveler.value && auth.user.value?.realName) {
     actualTraveler.value = auth.user.value.realName;
+  }
+  if (!otherHandlerName.value && auth.user.value?.realName) {
+    otherHandlerName.value = auth.user.value.realName;
   }
   void loadPaidLoanVouchers();
   void loadMyVouchers();
@@ -1063,7 +1233,7 @@ onUnmounted(() => {
             </span>
           </div>
           <p class="text-xs text-slate-500 mt-0.5">
-            支持日常报销、差旅报销及借款/付款三类单据，提交后将自动进入财务初审队列。
+            支持日常报销、差旅报销、借款/付款、对公转账及其他五类单据，提交后将自动进入财务初审队列。
           </p>
         </div>
         <button
@@ -1080,10 +1250,10 @@ onUnmounted(() => {
       <div
         role="tablist"
         aria-label="单据类型切换"
-        class="grid grid-cols-3 gap-1.5 bg-slate-100 p-1 rounded"
+        class="grid grid-cols-2 sm:grid-cols-5 gap-1.5 bg-slate-100 p-1 rounded"
       >
         <button
-          v-for="t in (['expense', 'travel', 'payment'] as VoucherType[])"
+          v-for="t in (['expense', 'travel', 'payment', 'corporate_transfer', 'other'] as VoucherType[])"
           :key="t"
           type="button"
           role="tab"
@@ -1091,16 +1261,25 @@ onUnmounted(() => {
           :aria-selected="activeType === t"
           :disabled="Boolean(editingId)"
           class="min-h-[44px] px-2 py-2 text-xs sm:text-sm font-medium rounded-sm transition-colors disabled:opacity-60"
-          :class="
+          :class="[
             activeType === t
               ? 'bg-white text-brand shadow-sm font-semibold'
-              : 'text-slate-600 hover:text-slate-900'
-          "
+              : 'text-slate-600 hover:text-slate-900',
+            t === 'other' ? 'col-span-2 sm:col-span-1' : '',
+          ]"
           @click="switchType(t)"
         >
           {{ VOUCHER_TYPE_LABELS[t] }}
         </button>
       </div>
+
+      <p
+        v-if="activeType === 'other'"
+        data-testid="other-scope-hint"
+        class="px-3 py-2 text-xs text-slate-600 bg-slate-50 border border-surface-border rounded-sm"
+      >
+        适用于日常报销、差旅报销、借款/付款及对公转账以外的杂项申请（如押金/保证金、税费规费、零星杂项等）。
+      </p>
 
       <div
         v-if="editingId && editingStatus === 'rejected'"
@@ -1255,7 +1434,7 @@ onUnmounted(() => {
             />
           </label>
           <label class="sm:col-span-2 block space-y-1">
-            <span class="block text-xs font-medium text-slate-700">关联已打款员工借款（冲账选填）</span>
+            <span class="block text-xs font-medium text-slate-700">关联已批准员工借款（冲账选填）</span>
             <select
               v-model="relatedLoanVoucherId"
               data-testid="field-related-loan"
@@ -1308,7 +1487,7 @@ onUnmounted(() => {
         </template>
 
         <!-- Payment specific -->
-        <template v-else>
+        <template v-else-if="activeType === 'payment'">
           <label class="block space-y-1">
             <span class="block text-xs font-medium text-slate-700">付款性质 *</span>
             <select
@@ -1340,9 +1519,11 @@ onUnmounted(() => {
               data-testid="field-payment-method"
               class="field-input w-full px-3 py-2 text-sm border border-surface-border rounded-sm bg-white"
             >
-              <option value="bank_transfer">对公转账</option>
               <option value="online_banking">网银支付</option>
               <option value="cash">现金</option>
+              <option v-if="hasLegacyBankTransferMethod" value="bank_transfer">
+                对公转账（历史记录）
+              </option>
             </select>
           </label>
           <label v-if="isLoanPayment" class="block space-y-1">
@@ -1399,12 +1580,119 @@ onUnmounted(() => {
             />
           </label>
         </template>
+
+        <!-- Corporate transfer specific -->
+        <template v-else-if="activeType === 'corporate_transfer'">
+          <label class="block space-y-1">
+            <span class="block text-xs font-medium text-slate-700">收款单位全称 *</span>
+            <input
+              v-model="transferPayeeName"
+              type="text"
+              :maxlength="FIELD_MAX_LENGTH.payeeName"
+              data-testid="field-transfer-payee"
+              placeholder="必填：收款公司或对公账户全称"
+              class="field-input w-full px-3 py-2 text-sm border border-surface-border rounded-sm bg-white"
+            />
+          </label>
+          <label class="block space-y-1">
+            <span class="block text-xs font-medium text-slate-700">开户银行 *</span>
+            <input
+              v-model="transferBankName"
+              type="text"
+              :maxlength="FIELD_MAX_LENGTH.bankName"
+              data-testid="field-transfer-bank-name"
+              placeholder="必填：如招商银行高新支行"
+              class="field-input w-full px-3 py-2 text-sm border border-surface-border rounded-sm bg-white"
+            />
+          </label>
+          <label class="block space-y-1">
+            <span class="block text-xs font-medium text-slate-700">对公银行账号 *</span>
+            <input
+              :value="transferBankAccount"
+              type="text"
+              inputmode="numeric"
+              autocomplete="off"
+              data-testid="field-transfer-bank-account"
+              placeholder="必填：8–30 位数字（可用空格分隔）"
+              class="field-input w-full px-3 py-2 text-sm border border-surface-border rounded-sm bg-white font-mono"
+              @keydown="handleBankAccountKeydown"
+              @input="handleTransferBankAccountInput"
+              @blur="handleTransferBankAccountBlur"
+            />
+          </label>
+          <label class="block space-y-1">
+            <span class="block text-xs font-medium text-slate-700">合同 / 对账单号</span>
+            <input
+              v-model="transferContractNo"
+              type="text"
+              :maxlength="FIELD_MAX_LENGTH.contractNo"
+              data-testid="field-transfer-contract-no"
+              placeholder="选填：关联采购合同或对账单编号"
+              class="field-input w-full px-3 py-2 text-sm border border-surface-border rounded-sm bg-white"
+            />
+          </label>
+          <label class="sm:col-span-2 block space-y-1">
+            <span class="block text-xs font-medium text-slate-700">转账备注</span>
+            <input
+              v-model="transferRemark"
+              type="text"
+              :maxlength="FIELD_MAX_LENGTH.remark"
+              data-testid="field-transfer-remark"
+              placeholder="选填：如附言用途、开票进度说明"
+              class="field-input w-full px-3 py-2 text-sm border border-surface-border rounded-sm bg-white"
+            />
+          </label>
+        </template>
+
+        <!-- Other specific -->
+        <template v-else-if="activeType === 'other'">
+          <label class="block space-y-1">
+            <span class="block text-xs font-medium text-slate-700">经办人</span>
+            <input
+              v-model="otherHandlerName"
+              type="text"
+              :maxlength="FIELD_MAX_LENGTH.personName"
+              data-testid="field-other-handler"
+              class="field-input w-full px-3 py-2 text-sm border border-surface-border rounded-sm bg-white"
+            />
+          </label>
+          <label class="block space-y-1">
+            <span class="block text-xs font-medium text-slate-700">事项分类</span>
+            <input
+              v-model="otherCategory"
+              type="text"
+              :maxlength="FIELD_MAX_LENGTH.otherCategory"
+              data-testid="field-other-category"
+              placeholder="选填：如押金/保证金、税费规费、零星杂项"
+              class="field-input w-full px-3 py-2 text-sm border border-surface-border rounded-sm bg-white"
+            />
+          </label>
+          <label class="sm:col-span-3 block space-y-1">
+            <span class="block text-xs font-medium text-slate-700">补充说明</span>
+            <input
+              v-model="otherRemark"
+              type="text"
+              :maxlength="FIELD_MAX_LENGTH.remark"
+              data-testid="field-other-remark"
+              placeholder="选填：填写其他事项背景及处理要求"
+              class="field-input w-full px-3 py-2 text-sm border border-surface-border rounded-sm bg-white"
+            />
+          </label>
+        </template>
       </div>
 
       <!-- Line Items -->
       <div class="space-y-2 pt-2 border-t border-slate-100">
         <div class="flex items-center justify-between">
-          <h2 class="text-sm font-semibold text-slate-900">费用明细</h2>
+          <h2 class="text-sm font-semibold text-slate-900">
+            {{
+              activeType === 'corporate_transfer'
+                ? '转账款项明细'
+                : activeType === 'other'
+                  ? '事项 / 金额明细'
+                  : '费用明细'
+            }}
+          </h2>
           <button
             type="button"
             data-testid="add-item-btn"
@@ -1423,7 +1711,15 @@ onUnmounted(() => {
             class="grid grid-cols-1 sm:grid-cols-12 gap-2 p-2.5 bg-slate-50 border border-surface-border rounded-sm items-end"
           >
             <label class="sm:col-span-3 block space-y-1">
-              <span class="block text-[11px] text-slate-600">费用类别</span>
+              <span class="block text-[11px] text-slate-600">
+                {{
+                  activeType === 'corporate_transfer'
+                    ? '款项类别'
+                    : activeType === 'other'
+                      ? '事项类别'
+                      : '费用类别'
+                }}
+              </span>
               <input
                 v-model="row.category"
                 :list="`cat-list-${activeType}`"
@@ -1489,7 +1785,15 @@ onUnmounted(() => {
       <!-- Live Total & Uppercase Preview -->
       <div class="p-3.5 rounded bg-brand-light/70 border border-sky-200 flex flex-wrap items-center justify-between gap-3">
         <div class="space-y-0.5">
-          <div class="text-xs text-slate-600">合计报销 / 付款金额</div>
+          <div class="text-xs text-slate-600">
+            {{
+              activeType === 'corporate_transfer'
+                ? '合计对公转账金额'
+                : activeType === 'other'
+                  ? '合计金额'
+                  : '合计报销 / 付款金额'
+            }}
+          </div>
           <div class="flex flex-wrap items-baseline gap-2.5">
             <span class="text-xl font-bold text-brand tabular-nums">
               ¥{{ totalAmountFormatted }}

@@ -1,7 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
-import type { PaperSize, VoucherDTO } from '@caiwutong/shared';
+import {
+  MIN_ALLOWED_DATE,
+  formatDateTimeLocalString,
+  validatePrintTimestampOverride,
+  type PaperSize,
+  type VoucherDTO,
+} from '@caiwutong/shared';
 import { ApiError, apiFetch, apiFetchRaw } from '../lib/api';
+import { useAuthStore } from '../lib/auth-store';
 import { extractDownloadFilename, triggerBlobDownload } from '../lib/voucher-format';
 
 const props = withDefaults(
@@ -24,19 +31,128 @@ const emit = defineEmits<{
 
 const IFRAME_BASE_WIDTH = 860;
 
+const auth = useAuthStore();
 const dialogRef = ref<HTMLDialogElement | null>(null);
 const stageRef = ref<HTMLDivElement | null>(null);
 const iframeRef = ref<HTMLIFrameElement | null>(null);
+const financeTimeInputRef = ref<HTMLInputElement | null>(null);
+const bossTimeInputRef = ref<HTMLInputElement | null>(null);
 const stageWidth = ref(0);
 const stageHeight = ref(0);
 const paperSize = ref<PaperSize>(props.defaultPaperSize);
 const showReprintWatermark = ref(false);
+const originalFinanceTime = ref('');
+const originalBossTime = ref('');
+const financeTimeInput = ref('');
+const bossTimeInput = ref('');
+const maxDateTimeLocal = ref(formatDateTimeLocalString(new Date()));
 const previewHtml = ref('');
 const loadingPreview = ref(false);
 const exporting = ref(false);
 const errorMsg = ref('');
+const timeValidationError = ref('');
+const previewDirty = ref(false);
 let previewSeq = 0;
+let timeDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 let stageObserver: ResizeObserver | null = null;
+
+const minDateTimeLocal = `${MIN_ALLOWED_DATE}T00:00`;
+const canEditPrintTimes = computed(
+  () => auth.hasRole('finance') || auth.hasRole('admin'),
+);
+const isTimeModified = computed(
+  () =>
+    financeTimeInput.value !== originalFinanceTime.value ||
+    bossTimeInput.value !== originalBossTime.value,
+);
+
+function clearTimeDebounce(): void {
+  if (timeDebounceTimer !== null) {
+    clearTimeout(timeDebounceTimer);
+    timeDebounceTimer = null;
+  }
+}
+
+function resolvePrintTimeOverrides(): {
+  financeReviewedAtDisplay?: string;
+  bossSignedAtDisplay?: string;
+  error: string | null;
+} {
+  if (!canEditPrintTimes.value) {
+    return { error: null };
+  }
+  const now = new Date();
+  maxDateTimeLocal.value = formatDateTimeLocalString(now);
+
+  if (financeTimeInputRef.value?.validity?.badInput) {
+    return { error: '财务审核时间不是有效的日期时间' };
+  }
+  if (bossTimeInputRef.value?.validity?.badInput) {
+    return { error: '总经理审批时间不是有效的日期时间' };
+  }
+
+  let financeReviewedAtDisplay: string | undefined;
+  let bossSignedAtDisplay: string | undefined;
+
+  const finVal = financeTimeInput.value.trim();
+  if (finVal && finVal !== originalFinanceTime.value) {
+    const check = validatePrintTimestampOverride(finVal, '财务审核时间', now);
+    if (check.error || !check.value) {
+      return { error: check.error ?? '财务审核时间格式无效' };
+    }
+    financeReviewedAtDisplay = check.value;
+  }
+
+  const bossVal = bossTimeInput.value.trim();
+  if (bossVal && bossVal !== originalBossTime.value) {
+    const check = validatePrintTimestampOverride(bossVal, '总经理审批时间', now);
+    if (check.error || !check.value) {
+      return { error: check.error ?? '总经理审批时间格式无效' };
+    }
+    bossSignedAtDisplay = check.value;
+  }
+
+  return { financeReviewedAtDisplay, bossSignedAtDisplay, error: null };
+}
+
+function syncTimeValidation(): {
+  financeReviewedAtDisplay?: string;
+  bossSignedAtDisplay?: string;
+  error: string | null;
+} {
+  const result = resolvePrintTimeOverrides();
+  timeValidationError.value = result.error ?? '';
+  return result;
+}
+
+function handleTimeInputEvent(): void {
+  if (!canEditPrintTimes.value || suppressParamWatch || !props.open || !props.voucher) {
+    return;
+  }
+  const result = syncTimeValidation();
+  if (result.error) {
+    errorMsg.value = result.error;
+    previewDirty.value = true;
+    clearTimeDebounce();
+    return;
+  }
+  errorMsg.value = '';
+}
+
+async function resetPrintTimes(): Promise<void> {
+  clearTimeDebounce();
+  suppressParamWatch = true;
+  financeTimeInput.value = originalFinanceTime.value;
+  bossTimeInput.value = originalBossTime.value;
+  errorMsg.value = '';
+  timeValidationError.value = '';
+  previewDirty.value = false;
+  await nextTick();
+  suppressParamWatch = false;
+  if (props.open && props.voucher) {
+    void fetchPreview();
+  }
+}
 
 const previewScale = computed(() => {
   if (stageWidth.value <= 0 || stageWidth.value >= IFRAME_BASE_WIDTH) {
@@ -102,10 +218,15 @@ function installLightDismissFallback(dialog: HTMLDialogElement): void {
   };
 }
 
-async function fetchPreview(): Promise<void> {
+async function fetchPreview(): Promise<boolean> {
   const voucher = props.voucher;
   if (!props.open || !voucher) {
-    return;
+    return false;
+  }
+  const timeOverrides = syncTimeValidation();
+  if (timeOverrides.error) {
+    errorMsg.value = timeOverrides.error;
+    return false;
   }
   const seq = ++previewSeq;
   loadingPreview.value = true;
@@ -116,13 +237,21 @@ async function fetchPreview(): Promise<void> {
       paperSize: paperSize.value,
       showReprintWatermark: String(showReprintWatermark.value),
     });
+    if (timeOverrides.financeReviewedAtDisplay) {
+      query.set('financeReviewedAtDisplay', timeOverrides.financeReviewedAtDisplay);
+    }
+    if (timeOverrides.bossSignedAtDisplay) {
+      query.set('bossSignedAtDisplay', timeOverrides.bossSignedAtDisplay);
+    }
     const html = await apiFetch<string>(
       `/api/vouchers/${encodeURIComponent(voucher.id)}/print-preview?${query.toString()}`,
     );
-    if (seq !== previewSeq) return;
+    if (seq !== previewSeq) return false;
     previewHtml.value = html;
+    previewDirty.value = false;
+    return true;
   } catch (err) {
-    if (seq !== previewSeq) return;
+    if (seq !== previewSeq) return false;
     previewHtml.value = '';
     errorMsg.value =
       err instanceof ApiError
@@ -130,6 +259,7 @@ async function fetchPreview(): Promise<void> {
         : err instanceof Error
           ? err.message
           : '加载 1:1 打印预览失败';
+    return false;
   } finally {
     if (seq === previewSeq) {
       loadingPreview.value = false;
@@ -154,14 +284,22 @@ let suppressParamWatch = false;
 watch(
   () => [props.open, props.voucher?.id] as const,
   async ([isOpen]) => {
+    clearTimeDebounce();
     previewSeq += 1;
     previewHtml.value = '';
     errorMsg.value = '';
+    timeValidationError.value = '';
+    previewDirty.value = false;
     if (isOpen && props.voucher) {
       suppressParamWatch = true;
       paperSize.value = props.defaultPaperSize;
       showReprintWatermark.value =
         props.voucher.printCount >= 1 && props.defaultShowWatermark !== false;
+      maxDateTimeLocal.value = formatDateTimeLocalString(new Date());
+      originalFinanceTime.value = formatDateTimeLocalString(props.voucher.financeReviewedAt);
+      originalBossTime.value = formatDateTimeLocalString(props.voucher.bossSignedAt);
+      financeTimeInput.value = originalFinanceTime.value;
+      bossTimeInput.value = originalBossTime.value;
       syncDialogOpenState(true);
       void fetchPreview();
       await nextTick();
@@ -178,8 +316,28 @@ watch(
 watch([paperSize, showReprintWatermark], () => {
   if (suppressParamWatch) return;
   if (props.open && props.voucher) {
+    clearTimeDebounce();
     void fetchPreview();
   }
+});
+
+watch([financeTimeInput, bossTimeInput], () => {
+  if (suppressParamWatch || !props.open || !props.voucher || !canEditPrintTimes.value) {
+    return;
+  }
+  clearTimeDebounce();
+  const timeOverrides = syncTimeValidation();
+  if (timeOverrides.error) {
+    errorMsg.value = timeOverrides.error;
+    previewDirty.value = true;
+    return;
+  }
+  errorMsg.value = '';
+  previewDirty.value = true;
+  timeDebounceTimer = setTimeout(() => {
+    timeDebounceTimer = null;
+    void fetchPreview();
+  }, 250);
 });
 
 onMounted(() => {
@@ -200,6 +358,7 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  clearTimeDebounce();
   stageObserver?.disconnect();
   stageObserver = null;
   removeFallbackListeners?.();
@@ -219,6 +378,12 @@ function closeModal(): void {
 async function exportPdf(includeAttachments: boolean): Promise<void> {
   const voucher = props.voucher;
   if (!voucher || exporting.value) return;
+  clearTimeDebounce();
+  const timeOverrides = syncTimeValidation();
+  if (timeOverrides.error) {
+    errorMsg.value = timeOverrides.error;
+    return;
+  }
   exporting.value = true;
   errorMsg.value = '';
   try {
@@ -231,6 +396,12 @@ async function exportPdf(includeAttachments: boolean): Promise<void> {
           includeAttachments,
           includeReprintWatermark: showReprintWatermark.value,
           previewOnly: false,
+          ...(timeOverrides.financeReviewedAtDisplay
+            ? { financeReviewedAtDisplay: timeOverrides.financeReviewedAtDisplay }
+            : {}),
+          ...(timeOverrides.bossSignedAtDisplay
+            ? { bossSignedAtDisplay: timeOverrides.bossSignedAtDisplay }
+            : {}),
         }),
       },
     );
@@ -258,7 +429,35 @@ async function exportPdf(includeAttachments: boolean): Promise<void> {
   }
 }
 
-function handleDirectPrint(): void {
+async function waitForIframeLoad(): Promise<void> {
+  await nextTick();
+  const iframe = iframeRef.value;
+  if (!iframe) return;
+  await new Promise<void>((resolve) => {
+    const timer = window.setTimeout(resolve, 600);
+    iframe.addEventListener(
+      'load',
+      () => {
+        window.clearTimeout(timer);
+        resolve();
+      },
+      { once: true },
+    );
+  });
+}
+
+async function handleDirectPrint(): Promise<void> {
+  const timeOverrides = syncTimeValidation();
+  if (timeOverrides.error) {
+    errorMsg.value = timeOverrides.error;
+    return;
+  }
+  if (timeDebounceTimer !== null || previewDirty.value) {
+    clearTimeDebounce();
+    const ok = await fetchPreview();
+    if (!ok) return;
+    await waitForIframeLoad();
+  }
   const win = iframeRef.value?.contentWindow;
   if (!win || typeof win.print !== 'function') {
     errorMsg.value = '当前环境无法直接调起打印，请点击导出 PDF 后打印。';
@@ -341,6 +540,55 @@ function handleDirectPrint(): void {
       </header>
 
       <div
+        v-if="canEditPrintTimes && voucher"
+        data-testid="print-time-override-bar"
+        class="px-4 py-2 border-b border-surface-border bg-white flex flex-wrap items-center justify-between gap-2 text-xs"
+      >
+        <div class="flex flex-wrap items-center gap-3">
+          <label class="inline-flex items-center gap-1.5 text-slate-700">
+            <span class="shrink-0 font-medium">财务审核时间</span>
+            <input
+              ref="financeTimeInputRef"
+              v-model="financeTimeInput"
+              type="datetime-local"
+              :min="minDateTimeLocal"
+              :max="maxDateTimeLocal"
+              data-testid="print-finance-time-input"
+              class="text-xs px-2 py-1 border border-surface-border rounded-sm bg-white tabular-nums"
+              @input="handleTimeInputEvent"
+              @change="handleTimeInputEvent"
+            />
+          </label>
+          <label class="inline-flex items-center gap-1.5 text-slate-700">
+            <span class="shrink-0 font-medium">总经理审批时间</span>
+            <input
+              ref="bossTimeInputRef"
+              v-model="bossTimeInput"
+              type="datetime-local"
+              :min="minDateTimeLocal"
+              :max="maxDateTimeLocal"
+              data-testid="print-boss-time-input"
+              class="text-xs px-2 py-1 border border-surface-border rounded-sm bg-white tabular-nums"
+              @input="handleTimeInputEvent"
+              @change="handleTimeInputEvent"
+            />
+          </label>
+          <button
+            type="button"
+            data-testid="print-reset-times-btn"
+            :disabled="!isTimeModified"
+            class="px-2 py-1 text-xs text-slate-600 hover:text-slate-900 border border-surface-border rounded-sm bg-white hover:bg-slate-50 disabled:opacity-40"
+            @click="resetPrintTimes"
+          >
+            恢复原时间
+          </button>
+        </div>
+        <span class="text-[11px] text-slate-500">
+          仅本次打印/导出生效，不改动系统审批记录
+        </span>
+      </div>
+
+      <div
         v-if="voucher && voucher.printCount >= 1"
         role="alert"
         class="mx-4 mt-3 px-3 py-2 text-xs bg-amber-50 text-amber-900 border border-amber-300 rounded-sm flex items-center justify-between gap-2"
@@ -403,7 +651,7 @@ function handleDirectPrint(): void {
           <button
             type="button"
             data-testid="export-voucher-pdf-btn"
-            :disabled="exporting || !voucher"
+            :disabled="exporting || !voucher || Boolean(timeValidationError)"
             class="px-3 py-1.5 text-xs font-medium text-brand bg-brand-light border border-brand/30 rounded-sm hover:bg-brand/15 disabled:opacity-50"
             @click="exportPdf(false)"
           >
@@ -412,7 +660,7 @@ function handleDirectPrint(): void {
           <button
             type="button"
             data-testid="export-merged-pdf-btn"
-            :disabled="exporting || !voucher"
+            :disabled="exporting || !voucher || Boolean(timeValidationError)"
             class="px-3 py-1.5 text-xs font-medium text-white bg-brand hover:bg-brand-hover rounded-sm disabled:opacity-50"
             @click="exportPdf(true)"
           >
@@ -421,7 +669,7 @@ function handleDirectPrint(): void {
           <button
             type="button"
             data-testid="direct-print-btn"
-            :disabled="loadingPreview || !previewHtml"
+            :disabled="loadingPreview || !previewHtml || Boolean(timeValidationError)"
             class="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-surface-border rounded-sm hover:bg-slate-50 disabled:opacity-50"
             @click="handleDirectPrint"
           >

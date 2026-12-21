@@ -263,8 +263,7 @@ onUnmounted(() => {
             class="w-full px-2.5 py-1.5 text-xs bg-white border border-surface-border rounded-sm"
           >
             <option value="">全部状态</option>
-            <option value="paid">已打款归档</option>
-            <option value="approved">已批准待付</option>
+            <option value="approved">已批准归档</option>
             <option value="pending_boss">待老板签</option>
             <option value="pending_finance">待财务审</option>
             <option value="rejected">已驳回</option>
@@ -284,6 +283,8 @@ onUnmounted(() => {
             <option value="expense">日常报销</option>
             <option value="travel">差旅报销</option>
             <option value="payment">借款/付款</option>
+            <option value="corporate_transfer">对公转账</option>
+            <option value="other">其他</option>
           </select>
         </div>
 
@@ -382,7 +383,7 @@ onUnmounted(() => {
                 <th scope="col" class="text-left font-medium px-2.5 py-2">事由 / 部门</th>
                 <th scope="col" class="text-left font-medium px-2.5 py-2 whitespace-nowrap">申请人</th>
                 <th scope="col" class="text-right font-medium px-2.5 py-2 whitespace-nowrap">金额 (元)</th>
-                <th scope="col" class="text-left font-medium px-2.5 py-2 whitespace-nowrap">打款/归档时间</th>
+                <th scope="col" class="text-left font-medium px-2.5 py-2 whitespace-nowrap">批准/归档时间</th>
                 <th scope="col" class="text-left font-medium px-2.5 py-2 whitespace-nowrap">状态</th>
               </tr>
             </thead>
@@ -430,7 +431,7 @@ onUnmounted(() => {
                   {{ formatYuan(voucher.totalAmountCents) }}
                 </td>
                 <td data-label="归档时间" class="px-2.5 py-2 text-slate-500 tabular-nums whitespace-nowrap">
-                  {{ voucher.paidAt ? formatDateTimeShort(voucher.paidAt) : '—' }}
+                  {{ voucher.bossSignedAt || voucher.paidAt ? formatDateTimeShort(voucher.bossSignedAt || voucher.paidAt) : '—' }}
                 </td>
                 <td data-label="状态" class="px-2.5 py-2 whitespace-nowrap">
                   <span

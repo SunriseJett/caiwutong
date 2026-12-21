@@ -20,7 +20,6 @@ import {
   type AttachmentDTO,
   type BossSignInput,
   type CreateVoucherInput,
-  type MarkPaidInput,
   type ReviewActionInput,
   type UpdateVoucherInput,
   type UserDTO,
@@ -50,12 +49,16 @@ const VOUCHER_PREFIX_MAP: Record<VoucherType, string> = {
   expense: 'FY',
   travel: 'CL',
   payment: 'FK',
+  corporate_transfer: 'DG',
+  other: 'QT',
 };
 
 const VOUCHER_TYPE_LABELS: Record<VoucherType, string> = {
   expense: '费用报销',
   travel: '差旅报销',
   payment: '付款申请',
+  corporate_transfer: '对公转账',
+  other: '其他',
 };
 
 const VOUCHER_STATUS_LABELS: Record<VoucherStatus, string> = {
@@ -82,7 +85,6 @@ const REMIND_THROTTLE_MS = 30 * 60 * 1000;
 const REMINDABLE_STATUSES: ReadonlySet<VoucherStatus> = new Set<VoucherStatus>([
   'pending_finance',
   'pending_boss',
-  'approved',
 ]);
 
 export interface VoucherNotifyEvent {
@@ -178,6 +180,9 @@ const FORM_DATA_TEXT_LIMITS: Array<[string, string, number]> = [
   ['remark', '备注', FIELD_MAX_LENGTH.remark],
   ['payeeName', '收款人/单位名称', FIELD_MAX_LENGTH.payeeName],
   ['bankName', '开户银行', FIELD_MAX_LENGTH.bankName],
+  ['contractNo', '合同/对账单号', FIELD_MAX_LENGTH.contractNo],
+  ['handlerName', '经办人', FIELD_MAX_LENGTH.personName],
+  ['otherCategory', '事项分类', FIELD_MAX_LENGTH.otherCategory],
 ];
 
 const VALID_PAYMENT_METHODS = new Set(['bank_transfer', 'online_banking', 'cash']);
@@ -201,6 +206,29 @@ function normalizeFormDataForType(
       throw new VoucherError(400, 'VALIDATION_ERROR', `${label}不能超过 ${maxLen} 字`);
     }
     next[key] = trimmed;
+  }
+
+  if (type === 'corporate_transfer') {
+    const payeeName = next['payeeName'];
+    if (typeof payeeName !== 'string' || payeeName.trim().length === 0) {
+      throw new VoucherError(400, 'VALIDATION_ERROR', '对公转账单据必须填写收款单位全称');
+    }
+
+    const bankName = next['bankName'];
+    if (typeof bankName !== 'string' || bankName.trim().length === 0) {
+      throw new VoucherError(400, 'VALIDATION_ERROR', '对公转账单据必须填写开户银行');
+    }
+
+    const rawBankAccount = next['bankAccount'];
+    if (typeof rawBankAccount !== 'string' || rawBankAccount.trim().length === 0) {
+      throw new VoucherError(400, 'VALIDATION_ERROR', '对公转账单据必须填写对公银行账号');
+    }
+    const bankErr = validateBankAccount(rawBankAccount);
+    if (bankErr) {
+      throw new VoucherError(400, 'VALIDATION_ERROR', bankErr);
+    }
+    next['bankAccount'] = normalizeBankAccount(rawBankAccount);
+    next['paymentMethod'] = 'bank_transfer';
   }
 
   const paymentType = next['paymentType'];
@@ -401,8 +429,15 @@ function extractActualClaimant(
   if (type === 'travel' && typeof formData['actualTraveler'] === 'string' && formData['actualTraveler'].trim()) {
     return formData['actualTraveler'].trim();
   }
-  if (type === 'payment' && typeof formData['payeeName'] === 'string' && formData['payeeName'].trim()) {
+  if (
+    (type === 'payment' || type === 'corporate_transfer') &&
+    typeof formData['payeeName'] === 'string' &&
+    formData['payeeName'].trim()
+  ) {
     return formData['payeeName'].trim();
+  }
+  if (type === 'other' && typeof formData['handlerName'] === 'string' && formData['handlerName'].trim()) {
+    return formData['handlerName'].trim();
   }
   return applicantName;
 }
@@ -703,7 +738,11 @@ export class VoucherService {
     }
 
     const finalRows = params.status
-      ? preStatusFiltered.filter((row) => row.status === params.status)
+      ? preStatusFiltered.filter((row) =>
+          params.status === 'approved'
+            ? row.status === 'approved' || row.status === 'paid'
+            : row.status === params.status,
+        )
       : preStatusFiltered;
 
     const voucherIds = finalRows.map((r) => r.id);
@@ -1195,77 +1234,6 @@ export class VoucherService {
   }
 
   /**
-   * Marks an `approved` voucher as `paid` (or settled for negative travel balance) with payment reference logging.
-   */
-  markPaid(id: string, input: MarkPaidInput, currentUser: UserDTO): VoucherDTO {
-    if (!currentUser.roles.includes('finance')) {
-      throw new VoucherError(403, 'FORBIDDEN', '只有财务人员可以确认打款');
-    }
-
-    const transitionInfo = this.appDb.sqlite.transaction(() => {
-      const existing = this.loadVoucherOrThrow(id);
-
-      if (!canTransition(existing.status, 'paid')) {
-        throw new VoucherError(409, 'CONFLICT', '只有已批准状态的单据可以确认打款');
-      }
-
-      if (existing.version !== input.version) {
-        throw new VoucherError(409, 'CONFLICT', '单据版本冲突，请刷新后重试');
-      }
-
-      const nowIso = new Date().toISOString();
-      const refNo = input.paymentRefNo?.trim() || null;
-      const result = this.appDb.db
-        .update(vouchers)
-        .set({
-          status: 'paid',
-          paidById: currentUser.id,
-          paidAt: nowIso,
-          paymentRefNo: refNo,
-          version: sql`${vouchers.version} + 1`,
-          updatedAt: nowIso,
-        })
-        .where(and(eq(vouchers.id, id), eq(vouchers.version, input.version), eq(vouchers.status, existing.status)))
-        .run();
-
-      if (result.changes !== 1) {
-        throw new VoucherError(409, 'CONFLICT', '单据状态已被变更，请刷新后重试');
-      }
-
-      const logComment =
-        input.comment?.trim() || (refNo ? `打款流水号: ${refNo}` : null);
-
-      this.insertApprovalLog({
-        voucherId: id,
-        operatorId: currentUser.id,
-        action: 'mark_paid',
-        fromStatus: existing.status,
-        toStatus: 'paid',
-        comment: logComment,
-        createdAt: nowIso,
-      });
-
-      return {
-        voucherNo: existing.voucherNo,
-        fromStatus: existing.status,
-        logComment,
-      };
-    }).immediate();
-
-    this.emitNotify({
-      event: 'mark_paid',
-      voucherId: id,
-      voucherNo: transitionInfo.voucherNo,
-      fromStatus: transitionInfo.fromStatus,
-      toStatus: 'paid',
-      operatorId: currentUser.id,
-      comment: transitionInfo.logComment,
-    });
-
-    return this.getHydratedById(id);
-  }
-
-  /**
    * Voids a `draft` or `rejected` voucher (allowed for applicant or admin).
    */
   voidVoucher(
@@ -1439,8 +1407,8 @@ export class VoucherService {
       '实付/应退净额(元)',
       '财务审核人',
       '老板签字人',
-      '打款时间',
-      '银行流水/备注',
+      '批准/归档时间',
+      '备注',
     ];
 
     const lines: string[] = [headers.map((h) => escapeCsvTextCell(h)).join(',')];
@@ -1476,7 +1444,7 @@ export class VoucherService {
         formatPlainYuan(netPayableCents),
         escapeCsvTextCell(v.financeReviewerName),
         escapeCsvTextCell(v.bossSignerName),
-        escapeCsvTextCell(v.paidAt),
+        escapeCsvTextCell(v.bossSignedAt ?? v.paidAt),
         escapeCsvTextCell(paymentAndRemark),
       ];
 

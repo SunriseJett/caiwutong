@@ -85,7 +85,7 @@ function makeSampleVoucher(overrides: Partial<VoucherDTO> = {}): VoucherDTO {
     status: 'approved',
     applicantId: 'demo-user-hr',
     applicantName: '张敏',
-    department: '行政人事部',
+    department: '综合部',
     title: '日常办公采购报销',
     occurredDate: '2026-12-18',
     totalAmountCents: 68000,
@@ -726,6 +726,237 @@ describe('1:1 mm Print Engine, Security, ChromiumPool & pdf-lib Attachment Merge
       });
       expect(missingExport.statusCode).toBe(404);
       expect(missingExport.json()).toMatchObject({ error: 'NOT_FOUND' });
+    } finally {
+      await app.close();
+    }
+  }, 30000);
+
+  it('renders corporate_transfer and other templates with XSS escaping and >=5 detail rows', async () => {
+    const dataDir = createTempDir();
+
+    const transferHtml = await renderVoucherHtml(
+      makeSampleVoucher({
+        type: 'corporate_transfer',
+        voucherNo: 'DG-20261221-001',
+        title: '供应商货款 <script>alert(1)</script>',
+        totalAmountCents: 880000,
+        totalAmountUpper: '捌仟捌佰元整',
+        formData: {
+          payeeName: '华星实业有限公司',
+          bankName: '招商银行高新支行',
+          bankAccount: '755901234567890',
+          contractNo: 'HT-2026-099',
+          remark: '季度结算',
+        },
+        items: [
+          {
+            category: '采购货款',
+            description: '主材采购',
+            itemDate: '2026-12-20',
+            amountCents: 880000,
+          },
+        ],
+      }),
+      DEFAULT_SETTINGS,
+      {
+        paperSize: 'A4_PORTRAIT',
+        showReprintWatermark: false,
+        signatureDataUrl: VALID_PNG_DATA_URL,
+        dataDir,
+      },
+    );
+    expect(transferHtml).toContain('对公转账申请单');
+    expect(transferHtml).toContain('华星实业有限公司');
+    expect(transferHtml).toContain('HT-2026-099');
+    expect(transferHtml).toContain(VALID_PNG_DATA_URL);
+    expect(transferHtml).not.toContain('<script>alert(1)</script>');
+    expect((transferHtml.match(/<tr class="detail-row[^"]*">/g) ?? []).length).toBeGreaterThanOrEqual(5);
+
+    const otherHtml = await renderVoucherHtml(
+      makeSampleVoucher({
+        type: 'other',
+        voucherNo: 'QT-20261221-001',
+        title: '园区押金申请',
+        totalAmountCents: 50000,
+        totalAmountUpper: '伍佰元整',
+        formData: {
+          handlerName: '张敏',
+          otherCategory: '押金/保证金',
+          remark: '可退押金',
+        },
+        items: [
+          {
+            category: '押金/保证金',
+            description: '门禁卡押金',
+            itemDate: '2026-12-20',
+            amountCents: 50000,
+          },
+        ],
+      }),
+      DEFAULT_SETTINGS,
+      {
+        paperSize: 'A5_LANDSCAPE',
+        showReprintWatermark: true,
+        dataDir,
+      },
+    );
+    expect(otherHtml).toContain('其他事项申请单');
+    expect(otherHtml).toContain('押金/保证金');
+    expect(otherHtml).toContain('张敏');
+    expect(otherHtml).toContain('size: 210mm 148mm');
+    expect(otherHtml).toContain('复打件');
+    expect((otherHtml.match(/<tr class="detail-row[^"]*">/g) ?? []).length).toBeGreaterThanOrEqual(5);
+  });
+
+  it('removes the cashier column across all 5 print templates and supports non-destructive timestamp overrides', async () => {
+    const dataDir = createTempDir();
+
+    // 1. All 5 templates have 3 signature columns and no cashier column text
+    const templateCases: Array<{ type: VoucherDTO['type']; forbiddenLabel: string }> = [
+      { type: 'expense', forbiddenLabel: '出纳/打款复核' },
+      { type: 'travel', forbiddenLabel: '出纳/结算复核' },
+      { type: 'payment', forbiddenLabel: '出纳/付款执行' },
+      { type: 'corporate_transfer', forbiddenLabel: '出纳/转账执行' },
+      { type: 'other', forbiddenLabel: '出纳/办理复核' },
+    ];
+    for (const tc of templateCases) {
+      const rendered = await renderVoucherHtml(
+        makeSampleVoucher({ type: tc.type }),
+        DEFAULT_SETTINGS,
+        { paperSize: 'A4_PORTRAIT', showReprintWatermark: false, dataDir },
+      );
+      expect(rendered).not.toContain(tc.forbiddenLabel);
+      expect(rendered).not.toContain('待打款');
+      const sigTableMatch = /<table class="signature-table">([\s\S]*?)<\/table>/.exec(rendered);
+      expect(sigTableMatch).toBeTruthy();
+      const sigCols = sigTableMatch![1]!.match(/<col\s/g) ?? [];
+      expect(sigCols).toHaveLength(3);
+      const sigHeaders = sigTableMatch![1]!.match(/<th>/g) ?? [];
+      expect(sigHeaders).toHaveLength(3);
+    }
+
+    // 2. Route-level authorization, validation, and non-destructive override rendering
+    const dbPath = path.join(dataDir, 'db', 'finance.db');
+    const app = await buildApp({
+      dataDir,
+      dbPath,
+      demoSeed: true,
+      cookieSecure: false,
+      jwtSecret: 'test-print-override-secret-1234567890',
+    });
+
+    try {
+      const hr = await loginAs(app, 'hr');
+      const fin = await loginAs(app, 'finance');
+      const boss = await loginAs(app, 'boss');
+
+      const createRes = await app.inject({
+        method: 'POST',
+        url: '/api/vouchers',
+        headers: { authorization: `Bearer ${hr.accessToken}` },
+        payload: {
+          type: 'expense',
+          department: '综合部',
+          title: '打印时间覆盖测试',
+          occurredDate: '2026-12-18',
+          items: [
+            {
+              category: '办公费',
+              description: '打印纸',
+              itemDate: '2026-12-18',
+              amountCents: 12000,
+            },
+          ],
+          formData: { actualClaimant: '张敏' },
+        },
+      });
+      expect(createRes.statusCode).toBe(201);
+      const created = createRes.json<{ voucher: VoucherDTO }>().voucher;
+
+      const submitRes = await app.inject({
+        method: 'POST',
+        url: `/api/vouchers/${created.id}/submit`,
+        headers: { authorization: `Bearer ${hr.accessToken}` },
+        payload: { version: created.version },
+      });
+      expect(submitRes.statusCode).toBe(200);
+      const submitted = submitRes.json<{ voucher: VoucherDTO }>().voucher;
+
+      const finApproveRes = await app.inject({
+        method: 'POST',
+        url: `/api/vouchers/${created.id}/finance-review`,
+        headers: { authorization: `Bearer ${fin.accessToken}` },
+        payload: { action: 'approve', comment: '发票齐全', version: submitted.version },
+      });
+      expect(finApproveRes.statusCode).toBe(200);
+      const finApproved = finApproveRes.json<{ voucher: VoucherDTO }>().voucher;
+
+      const bossSignRes = await app.inject({
+        method: 'POST',
+        url: `/api/vouchers/${created.id}/boss-sign`,
+        headers: { authorization: `Bearer ${boss.accessToken}` },
+        payload: {
+          action: 'sign',
+          comment: '同意',
+          signatureDataUrl: VALID_PNG_DATA_URL,
+          version: finApproved.version,
+        },
+      });
+      expect(bossSignRes.statusCode).toBe(200);
+      const approved = bossSignRes.json<{ voucher: VoucherDTO }>().voucher;
+
+      // HR cannot override approval timestamps (403)
+      const hrForbidden = await app.inject({
+        method: 'GET',
+        url: `/api/vouchers/${created.id}/print-preview?financeReviewedAtDisplay=2026-12-18%2009%3A30`,
+        headers: { authorization: `Bearer ${hr.accessToken}` },
+      });
+      expect(hrForbidden.statusCode).toBe(403);
+
+      // Future or invalid override rejected (400)
+      const futureRes = await app.inject({
+        method: 'GET',
+        url: `/api/vouchers/${created.id}/print-preview?bossSignedAtDisplay=2099-01-01%2010%3A00`,
+        headers: { authorization: `Bearer ${fin.accessToken}` },
+      });
+      expect(futureRes.statusCode).toBe(400);
+
+      // Valid finance override renders overridden timestamps in preview HTML
+      const overridePreview = await app.inject({
+        method: 'GET',
+        url: `/api/vouchers/${created.id}/print-preview?financeReviewedAtDisplay=2026-12-18%2009%3A30&bossSignedAtDisplay=2026-12-18%2014%3A15`,
+        headers: { authorization: `Bearer ${fin.accessToken}` },
+      });
+      expect(overridePreview.statusCode).toBe(200);
+      expect(overridePreview.body).toContain('2026-12-18 09:30');
+      expect(overridePreview.body).toContain('2026-12-18 14:15');
+      expect(overridePreview.body).not.toContain('出纳/打款复核');
+
+      // Export PDF accepts override payload and succeeds without mutating DB timestamps
+      const overrideExport = await app.inject({
+        method: 'POST',
+        url: `/api/vouchers/${created.id}/export-pdf`,
+        headers: { authorization: `Bearer ${fin.accessToken}` },
+        payload: {
+          paperSize: 'A4_PORTRAIT',
+          includeAttachments: false,
+          previewOnly: true,
+          financeReviewedAtDisplay: '2026-12-18T09:30',
+          bossSignedAtDisplay: '2026-12-18 14:15',
+        },
+      });
+      expect(overrideExport.statusCode).toBe(200);
+      expect(overrideExport.headers['content-type']).toBe('application/pdf');
+
+      const afterRes = await app.inject({
+        method: 'GET',
+        url: `/api/vouchers/${created.id}`,
+        headers: { authorization: `Bearer ${fin.accessToken}` },
+      });
+      expect(afterRes.statusCode).toBe(200);
+      const afterVoucher = afterRes.json<{ voucher: VoucherDTO }>().voucher;
+      expect(afterVoucher.financeReviewedAt).toBe(approved.financeReviewedAt);
+      expect(afterVoucher.bossSignedAt).toBe(approved.bossSignedAt);
     } finally {
       await app.close();
     }

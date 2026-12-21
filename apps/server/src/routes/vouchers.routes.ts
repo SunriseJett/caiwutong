@@ -1,7 +1,6 @@
 import {
   bossSignSchema,
   createVoucherSchema,
-  markPaidSchema,
   reviewActionSchema,
   updateVoucherSchema,
   validateDateRange,
@@ -119,7 +118,7 @@ export async function vouchersRoutes(app: FastifyInstance): Promise<void> {
 
   app.post(
     '/api/vouchers',
-    { preHandler: [authenticate, requireRole('hr')] },
+    { preHandler: [authenticate, requireRole('hr', 'finance')] },
     async (request, reply) => {
     const parsed = createVoucherSchema.safeParse(request.body);
     if (!parsed.success) {
@@ -152,7 +151,7 @@ export async function vouchersRoutes(app: FastifyInstance): Promise<void> {
 
   app.patch<{ Params: { id: string } }>(
     '/api/vouchers/:id',
-    { preHandler: [authenticate, requireRole('hr')] },
+    { preHandler: [authenticate, requireRole('hr', 'finance')] },
     async (request, reply) => {
       const parsed = updateVoucherSchema.safeParse(request.body);
       if (!parsed.success) {
@@ -177,7 +176,7 @@ export async function vouchersRoutes(app: FastifyInstance): Promise<void> {
 
   app.post<{ Params: { id: string } }>(
     '/api/vouchers/:id/submit',
-    { preHandler: [authenticate, requireRole('hr')] },
+    { preHandler: [authenticate, requireRole('hr', 'finance')] },
     async (request, reply) => {
       const parsed = optionalVersionCommentSchema.safeParse(request.body ?? {});
       if (!parsed.success) {
@@ -251,33 +250,8 @@ export async function vouchersRoutes(app: FastifyInstance): Promise<void> {
   );
 
   app.post<{ Params: { id: string } }>(
-    '/api/vouchers/:id/mark-paid',
-    { preHandler: [authenticate, requireRole('finance')] },
-    async (request, reply) => {
-      const parsed = markPaidSchema.safeParse(request.body);
-      if (!parsed.success) {
-        return reply.code(400).send({
-          error: 'VALIDATION_ERROR',
-          message: parsed.error.issues[0]?.message ?? '确认打款参数校验失败',
-        });
-      }
-
-      try {
-        const voucher = app.voucherService.markPaid(
-          request.params.id,
-          parsed.data,
-          request.currentUser!,
-        );
-        return reply.code(200).send({ voucher });
-      } catch (err) {
-        return handleVoucherError(reply, err);
-      }
-    },
-  );
-
-  app.post<{ Params: { id: string } }>(
     '/api/vouchers/:id/void',
-    { preHandler: [authenticate, requireRole('hr')] },
+    { preHandler: [authenticate, requireRole('hr', 'finance')] },
     async (request, reply) => {
       const parsed = optionalVersionCommentSchema.safeParse(request.body ?? {});
       if (!parsed.success) {

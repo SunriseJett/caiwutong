@@ -123,7 +123,7 @@ async function createExpenseDraft(
     headers: { authorization: `Bearer ${token}` },
     payload: {
       type: 'expense',
-      department: '行政人事部',
+      department: '综合部',
       title,
       occurredDate: '2026-12-10',
       items: [
@@ -418,7 +418,7 @@ describe('Private Attachments & Signature Storage Security', () => {
       expect(uploadRes.statusCode).toBe(201);
       const invoiceAttId = uploadRes.json<{ attachment: AttachmentDTO }>().attachment.id;
 
-      // Non-owner HR cannot upload or delete on hr1's voucher
+      // Non-owner HR or finance cannot upload invoice on hr1's voucher
       const hr2Upload = await app.inject({
         method: 'POST',
         url: `/api/vouchers/${voucher.id}/attachments`,
@@ -429,6 +429,44 @@ describe('Private Attachments & Signature Storage Security', () => {
         payload: invMp.payload,
       });
       expect(hr2Upload.statusCode).toBe(403);
+
+      const finUploadOtherInvoice = await app.inject({
+        method: 'POST',
+        url: `/api/vouchers/${voucher.id}/attachments`,
+        headers: {
+          authorization: `Bearer ${finance.accessToken}`,
+          'content-type': invMp.contentType,
+        },
+        payload: invMp.payload,
+      });
+      expect(finUploadOtherInvoice.statusCode).toBe(403);
+
+      const finDeleteOtherInvoice = await app.inject({
+        method: 'DELETE',
+        url: `/api/attachments/${invoiceAttId}`,
+        headers: { authorization: `Bearer ${finance.accessToken}` },
+      });
+      expect(finDeleteOtherInvoice.statusCode).toBe(403);
+
+      // Finance CAN upload and delete invoice on their own draft voucher
+      const finVoucher = await createExpenseDraft(app, finance.accessToken, '财务自提发票附件测试');
+      const finOwnInvUpload = await app.inject({
+        method: 'POST',
+        url: `/api/vouchers/${finVoucher.id}/attachments`,
+        headers: {
+          authorization: `Bearer ${finance.accessToken}`,
+          'content-type': invMp.contentType,
+        },
+        payload: invMp.payload,
+      });
+      expect(finOwnInvUpload.statusCode).toBe(201);
+      const finOwnInvId = finOwnInvUpload.json<{ attachment: AttachmentDTO }>().attachment.id;
+      const finOwnInvDelete = await app.inject({
+        method: 'DELETE',
+        url: `/api/attachments/${finOwnInvId}`,
+        headers: { authorization: `Bearer ${finance.accessToken}` },
+      });
+      expect(finOwnInvDelete.statusCode).toBe(200);
 
       // Finance cannot upload payment_receipt while voucher is still draft
       const receiptMp = buildMultipartPayload([

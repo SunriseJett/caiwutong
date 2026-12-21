@@ -45,35 +45,53 @@ li {
   min-block-size: var(--target-size);
 }
 
-/* Synchronize native date input vertical height with sibling text/select controls */
-input[type='date'] {
+/* Synchronize native date/datetime-local input vertical height with sibling text/select controls */
+input[type='date'],
+input[type='datetime-local'] {
   box-sizing: border-box;
   line-height: inherit;
 }
 
-input[type='date'].text-xs {
+input[type='date'].text-xs,
+input[type='datetime-local'].text-xs {
   block-size: 1.875rem; /* 30px: 16px line-height + 12px py-1.5 + 2px border */
 }
 
-input[type='date'].text-sm {
+input[type='date'].text-sm,
+input[type='datetime-local'].text-sm {
   block-size: 2.375rem; /* 38px: 20px line-height + 16px py-2 + 2px border */
 }
 
 input[type='date']::-webkit-datetime-edit,
-input[type='date']::-webkit-datetime-edit-fields-wrapper {
+input[type='date']::-webkit-datetime-edit-fields-wrapper,
+input[type='datetime-local']::-webkit-datetime-edit,
+input[type='datetime-local']::-webkit-datetime-edit-fields-wrapper {
   padding-block: 0;
   line-height: 1;
 }
 
-input[type='date']::-webkit-calendar-picker-indicator {
+input[type='date']::-webkit-calendar-picker-indicator,
+input[type='datetime-local']::-webkit-calendar-picker-indicator {
   margin: 0;
   padding: 0;
   cursor: pointer;
 }
 
-:where(a:any-link, button, input, select, textarea):focus-visible {
+:where(a:any-link, button, input[type='checkbox'], input[type='radio']):focus-visible {
   outline: 2px solid var(--brand-primary);
   outline-offset: 2px;
+}
+
+:where(input:not([type='checkbox'], [type='radio']), select:not(#demo-role-select), textarea):focus,
+:where(input:not([type='checkbox'], [type='radio']), select:not(#demo-role-select), textarea):focus-visible {
+  outline: none;
+  border-color: var(--brand-primary);
+}
+
+#demo-role-select:focus,
+#demo-role-select:focus-visible {
+  outline: none;
+  border-color: rgba(255, 255, 255, 0.7);
 }
 
 .visually-hidden:where(:not(:focus-within, :active)) {
@@ -296,7 +314,7 @@ dialog::backdrop {
   }
 
   .cwt-table-voucher tbody td[data-label='归档时间']::before {
-    content: '打款/归档：';
+    content: '归档时间：';
     color: #94a3b8;
     font-weight: 400;
   }

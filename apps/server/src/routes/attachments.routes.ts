@@ -25,17 +25,21 @@ function canReadVoucherAssets(user: UserDTO, voucher: VoucherRow): boolean {
   );
 }
 
+function canManageOwnInvoice(user: UserDTO): boolean {
+  return user.roles.includes('hr') || user.roles.includes('finance');
+}
+
 function authorizeAttachmentMutation(
   user: UserDTO,
   voucher: VoucherRow,
   kind: AttachmentKind,
 ): { statusCode: number; error: string; message: string } | null {
   if (kind === 'invoice') {
-    if (!user.roles.includes('hr') || voucher.applicantId !== user.id) {
+    if (!canManageOwnInvoice(user) || voucher.applicantId !== user.id) {
       return {
         statusCode: 403,
         error: 'FORBIDDEN',
-        message: '仅单据申请人本人（HR）可维护发票附件',
+        message: '仅单据申请人本人可维护发票附件',
       };
     }
     if (voucher.status !== 'draft' && voucher.status !== 'rejected') {
@@ -97,10 +101,10 @@ export async function attachmentsRoutes(app: FastifyInstance): Promise<void> {
 
       const currentUser = request.currentUser!;
       const isFinance = currentUser.roles.includes('finance');
-      const isApplicantHr =
-        currentUser.roles.includes('hr') && voucher.applicantId === currentUser.id;
+      const isApplicantCreator =
+        canManageOwnInvoice(currentUser) && voucher.applicantId === currentUser.id;
 
-      if (!isFinance && !isApplicantHr) {
+      if (!isFinance && !isApplicantCreator) {
         return reply.code(403).send({
           error: 'FORBIDDEN',
           message: '无权为该单据上传附件',

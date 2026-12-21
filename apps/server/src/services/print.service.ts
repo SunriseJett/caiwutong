@@ -75,6 +75,8 @@ export interface RenderVoucherHtmlOptions {
   paperSize: PaperSize;
   showReprintWatermark: boolean;
   signatureDataUrl?: string;
+  financeReviewedAtOverride?: string;
+  bossSignedAtOverride?: string;
   dataDir?: string;
 }
 
@@ -344,11 +346,19 @@ export async function renderVoucherHtml(
     REMARK: escapeHtml(asText(formData['remark']).trim() || '-'),
     CREATED_AT_SHORT: escapeHtml(formatShortTimestamp(voucherDetail.createdAt)),
     FINANCE_REVIEWER_NAME: escapeHtml(voucherDetail.financeReviewerName?.trim() || '待审核'),
-    FINANCE_REVIEWED_AT_SHORT: escapeHtml(formatShortTimestamp(voucherDetail.financeReviewedAt)),
+    FINANCE_REVIEWED_AT_SHORT: escapeHtml(
+      opts.financeReviewedAtOverride !== undefined
+        ? opts.financeReviewedAtOverride
+        : formatShortTimestamp(voucherDetail.financeReviewedAt),
+    ),
     FINANCE_REMARK: escapeHtml(voucherDetail.financeRemark?.trim() || ''),
     BOSS_SIGNATURE_HTML: bossSignatureHtml,
     BOSS_SIGNER_NAME: escapeHtml(voucherDetail.bossSignerName?.trim() || '待签批'),
-    BOSS_SIGNED_AT_SHORT: escapeHtml(formatShortTimestamp(voucherDetail.bossSignedAt)),
+    BOSS_SIGNED_AT_SHORT: escapeHtml(
+      opts.bossSignedAtOverride !== undefined
+        ? opts.bossSignedAtOverride
+        : formatShortTimestamp(voucherDetail.bossSignedAt),
+    ),
     BOSS_REMARK: escapeHtml(voucherDetail.bossRemark?.trim() || ''),
     PAID_BY_NAME: escapeHtml(voucherDetail.paidByName?.trim() || '待打款'),
     PAID_AT_SHORT: escapeHtml(formatShortTimestamp(voucherDetail.paidAt)),
@@ -370,7 +380,10 @@ export async function renderVoucherHtml(
     PAYEE_NAME: escapeHtml(asText(formData['payeeName']).trim() || '-'),
     BANK_NAME: escapeHtml(asText(formData['bankName']).trim() || '-'),
     BANK_ACCOUNT: escapeHtml(asText(formData['bankAccount']).trim() || '-'),
+    CONTRACT_NO: escapeHtml(asText(formData['contractNo']).trim() || '-'),
     EXPECTED_REPAY_DATE: escapeHtml(asText(formData['expectedRepayDate']).trim() || '-'),
+    HANDLER_NAME: escapeHtml(asText(formData['handlerName']).trim() || applicantName),
+    OTHER_CATEGORY: escapeHtml(asText(formData['otherCategory']).trim() || '-'),
   };
 
   return templateHtml.replace(/\{\{([A-Z0-9_]+)\}\}/g, (match, key: string) => {

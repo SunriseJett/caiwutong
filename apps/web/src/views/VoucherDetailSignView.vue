@@ -59,9 +59,9 @@ const canBossSign = computed(
   () => auth.hasRole('boss') && voucher.value?.status === 'pending_boss',
 );
 
-const canHrEdit = computed(
+const canApplicantEdit = computed(
   () =>
-    auth.hasRole('hr') &&
+    (auth.hasRole('hr') || auth.hasRole('finance')) &&
     voucher.value !== null &&
     voucher.value.applicantId === auth.user.value?.id &&
     (voucher.value.status === 'draft' || voucher.value.status === 'rejected'),
@@ -208,7 +208,7 @@ async function handleSignConfirm(signatureDataUrl: string): Promise<void> {
       voucherNo: res.voucher.voucherNo,
     };
     signaturePadOpen.value = false;
-    successMsg.value = '签批完成！单据已批准并通知财务安排打款。';
+    successMsg.value = '签批完成！单据已批准归档。';
     void loadProtectedAssets(res.voucher);
   } catch (err) {
     signError.value =
@@ -317,7 +317,7 @@ onUnmounted(() => {
           推送直达签批
         </span>
         <RouterLink
-          v-if="canHrEdit && voucher"
+          v-if="canApplicantEdit && voucher"
           :to="`/vouchers/${voucher.id}/edit`"
           data-testid="detail-edit-voucher-btn"
           class="min-h-[44px] md:min-h-0 inline-flex items-center px-3.5 py-1.5 text-xs font-semibold text-white bg-brand hover:bg-brand-hover rounded-sm"
@@ -446,6 +446,34 @@ onUnmounted(() => {
             <div v-if="voucher.formData?.expectedRepayDate">
               <dt class="text-slate-500">预计归还日期</dt>
               <dd class="font-medium text-slate-800 mt-0.5 tabular-nums">{{ String(voucher.formData.expectedRepayDate) }}</dd>
+            </div>
+          </template>
+          <template v-if="voucher.type === 'corporate_transfer'">
+            <div v-if="voucher.formData?.payeeName">
+              <dt class="text-slate-500">收款单位</dt>
+              <dd class="font-medium text-slate-800 mt-0.5">{{ String(voucher.formData.payeeName) }}</dd>
+            </div>
+            <div v-if="voucher.formData?.bankName">
+              <dt class="text-slate-500">开户银行</dt>
+              <dd class="font-medium text-slate-800 mt-0.5">{{ String(voucher.formData.bankName) }}</dd>
+            </div>
+            <div v-if="voucher.formData?.bankAccount">
+              <dt class="text-slate-500">对公银行账号</dt>
+              <dd class="font-medium text-slate-800 mt-0.5 font-mono tabular-nums">{{ String(voucher.formData.bankAccount) }}</dd>
+            </div>
+            <div v-if="String(voucher.formData?.contractNo ?? '').trim()">
+              <dt class="text-slate-500">合同/对账单号</dt>
+              <dd class="font-medium text-slate-800 mt-0.5 font-mono">{{ String(voucher.formData?.contractNo).trim() }}</dd>
+            </div>
+          </template>
+          <template v-if="voucher.type === 'other'">
+            <div v-if="voucher.formData?.handlerName">
+              <dt class="text-slate-500">经办人</dt>
+              <dd class="font-medium text-slate-800 mt-0.5">{{ String(voucher.formData.handlerName) }}</dd>
+            </div>
+            <div v-if="String(voucher.formData?.otherCategory ?? '').trim()">
+              <dt class="text-slate-500">事项分类</dt>
+              <dd class="font-medium text-slate-800 mt-0.5">{{ String(voucher.formData?.otherCategory).trim() }}</dd>
             </div>
           </template>
           <div v-if="String(voucher.formData?.remark ?? '').trim()" class="col-span-2 sm:col-span-3">

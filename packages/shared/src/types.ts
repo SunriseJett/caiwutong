@@ -1,6 +1,6 @@
 export type UserRole = 'hr' | 'finance' | 'boss' | 'admin';
 
-export type VoucherType = 'expense' | 'travel' | 'payment';
+export type VoucherType = 'expense' | 'travel' | 'payment' | 'corporate_transfer' | 'other';
 
 export type VoucherStatus =
   | 'draft'
@@ -104,6 +104,22 @@ export interface PaymentFormData {
   bankAccount?: string;
   paymentMethod?: 'bank_transfer' | 'online_banking' | 'cash';
   expectedRepayDate?: string;
+  remark?: string;
+}
+
+export interface CorporateTransferFormData {
+  payeeName?: string;
+  bankName?: string;
+  bankAccount?: string;
+  paymentMethod?: 'bank_transfer';
+  contractNo?: string;
+  remark?: string;
+}
+
+export interface OtherFormData {
+  handlerName?: string;
+  otherCategory?: string;
+  attachmentCount?: number;
   remark?: string;
 }
 

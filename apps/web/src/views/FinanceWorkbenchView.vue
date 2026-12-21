@@ -32,8 +32,7 @@ interface StatusTab {
 const STATUS_TABS: StatusTab[] = [
   { key: 'pending_finance', label: '待财务审' },
   { key: 'pending_boss', label: '待老板签' },
-  { key: 'approved', label: '已批准待付' },
-  { key: 'paid', label: '已打款归档' },
+  { key: 'approved', label: '已批准归档' },
   { key: 'rejected', label: '已驳回' },
   { key: 'draft', label: '草稿' },
   { key: 'voided', label: '已作废' },
@@ -138,6 +137,9 @@ const selectedVoucher = computed(
 
 function tabCount(key: StatusTabKey): number {
   if (key === '') return totalAllCount.value;
+  if (key === 'approved') {
+    return (statusCounts.value.approved ?? 0) + (statusCounts.value.paid ?? 0);
+  }
   return statusCounts.value[key] ?? 0;
 }
 
@@ -188,12 +190,13 @@ async function fetchVouchers(options: { preserveDrawer?: boolean } = {}): Promis
 }
 
 function selectStatusTab(key: StatusTabKey): void {
-  if (
-    key !== activeStatus.value &&
-    key !== '' &&
-    selectedVoucher.value &&
-    selectedVoucher.value.status !== key
-  ) {
+  const selectedStatus = selectedVoucher.value?.status;
+  const matchesTargetTab =
+    key === '' ||
+    (key === 'approved'
+      ? selectedStatus === 'approved' || selectedStatus === 'paid'
+      : selectedStatus === key);
+  if (key !== activeStatus.value && selectedVoucher.value && !matchesTargetTab) {
     closeDrawerSelection();
   }
   activeStatus.value = key;
@@ -259,7 +262,7 @@ onUnmounted(() => {
         <div>
           <h1 class="text-base font-semibold text-slate-900">财务工作台</h1>
           <p class="text-xs text-slate-500 mt-0.5">
-            点击任意单据或使用键盘 ↑ / ↓ 键切换，在右侧抽屉不跳页完成核票、批复、催办与打款归档。
+            点击任意单据或使用键盘 ↑ / ↓ 键切换，在右侧抽屉不跳页完成核票、批复、催办与打印归档。
           </p>
         </div>
 
@@ -322,6 +325,8 @@ onUnmounted(() => {
             <option value="expense">日常报销</option>
             <option value="travel">差旅报销</option>
             <option value="payment">借款/付款</option>
+            <option value="corporate_transfer">对公转账</option>
+            <option value="other">其他</option>
           </select>
         </div>
 

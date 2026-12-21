@@ -13,8 +13,8 @@ import {
 import { getDefaultRouteForUser, useAuthStore } from '../lib/auth-store';
 
 const DEMO_ACCOUNTS = [
-  { username: 'hr', roleLabel: '人事', realName: '张敏', desc: '填报费用/差旅/付款单据' },
-  { username: 'finance', roleLabel: '财务', realName: '李会计', desc: '审核单据、打款与PDF打印' },
+  { username: 'hr', roleLabel: '行政', realName: '张敏', desc: '填报费用/差旅/付款单据' },
+  { username: 'finance', roleLabel: '财务', realName: '李会计', desc: '审核单据与PDF打印' },
   { username: 'boss', roleLabel: '老板', realName: '王总', desc: '移动端手写签字审批' },
   { username: 'admin', roleLabel: '管理员', realName: '系统管理员', desc: '账号权限与企微通知配置' },
 ] as const;

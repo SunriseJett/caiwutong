@@ -1,5 +1,5 @@
 import type { PaperSize, UserDTO, VoucherDTO } from '@caiwutong/shared';
-import { paperSizeSchema } from '@caiwutong/shared';
+import { paperSizeSchema, validatePrintTimestampOverride } from '@caiwutong/shared';
 import { eq } from 'drizzle-orm';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
@@ -27,10 +27,18 @@ const optionalBoolQuerySchema = z
     return v;
   }, z.boolean().optional());
 
+const optionalTrimmedStringSchema = z.preprocess((v) => {
+  if (typeof v !== 'string') return v;
+  const trimmed = v.trim();
+  return trimmed === '' ? undefined : trimmed;
+}, z.string().optional());
+
 const printPreviewQuerySchema = z.object({
   paperSize: z.preprocess((v) => (v === '' ? undefined : v), paperSizeSchema.optional()),
   showReprintWatermark: optionalBoolQuerySchema,
   includeReprintWatermark: optionalBoolQuerySchema,
+  financeReviewedAtDisplay: optionalTrimmedStringSchema,
+  bossSignedAtDisplay: optionalTrimmedStringSchema,
 });
 
 const exportPdfBodySchema = z
@@ -39,9 +47,47 @@ const exportPdfBodySchema = z
     includeAttachments: z.boolean().optional().default(false),
     includeReprintWatermark: z.boolean().optional(),
     previewOnly: z.boolean().optional().default(false),
+    financeReviewedAtDisplay: optionalTrimmedStringSchema,
+    bossSignedAtDisplay: optionalTrimmedStringSchema,
   })
   .optional()
   .default({});
+
+function resolveTimestampOverrides(
+  user: UserDTO,
+  rawFinance: string | undefined,
+  rawBoss: string | undefined,
+): { financeReviewedAtOverride?: string; bossSignedAtOverride?: string } {
+  if (rawFinance === undefined && rawBoss === undefined) {
+    return {};
+  }
+  const canOverride = user.roles.includes('finance') || user.roles.includes('admin');
+  if (!canOverride) {
+    throw new PrintServiceError(403, 'FORBIDDEN', '仅财务或管理员可在打印前调整审批显示时间');
+  }
+  const timeZone = process.env.PRINT_TIMEZONE?.trim() || 'Asia/Shanghai';
+  const now = new Date();
+  let financeReviewedAtOverride: string | undefined;
+  let bossSignedAtOverride: string | undefined;
+
+  if (rawFinance !== undefined) {
+    const finCheck = validatePrintTimestampOverride(rawFinance, '财务审核时间', now, timeZone);
+    if (finCheck.error || !finCheck.value) {
+      throw new PrintServiceError(400, 'VALIDATION_ERROR', finCheck.error ?? '财务审核时间格式错误');
+    }
+    financeReviewedAtOverride = finCheck.value;
+  }
+
+  if (rawBoss !== undefined) {
+    const bossCheck = validatePrintTimestampOverride(rawBoss, '总经理审批时间', now, timeZone);
+    if (bossCheck.error || !bossCheck.value) {
+      throw new PrintServiceError(400, 'VALIDATION_ERROR', bossCheck.error ?? '总经理审批时间格式错误');
+    }
+    bossSignedAtOverride = bossCheck.value;
+  }
+
+  return { financeReviewedAtOverride, bossSignedAtOverride };
+}
 
 function isPdfLibParseError(err: unknown): boolean {
   if (!(err instanceof Error)) {
@@ -137,6 +183,11 @@ export async function printRoutes(app: FastifyInstance): Promise<void> {
       }
 
       try {
+        const overrides = resolveTimestampOverrides(
+          request.currentUser!,
+          parsed.data.financeReviewedAtDisplay,
+          parsed.data.bossSignedAtDisplay,
+        );
         const ctx = await prepareVoucherPrintContext(
           app,
           request.params.id,
@@ -149,6 +200,8 @@ export async function printRoutes(app: FastifyInstance): Promise<void> {
           paperSize: ctx.paperSize,
           showReprintWatermark: ctx.showReprintWatermark,
           signatureDataUrl: ctx.signatureDataUrl,
+          financeReviewedAtOverride: overrides.financeReviewedAtOverride,
+          bossSignedAtOverride: overrides.bossSignedAtOverride,
           dataDir: app.appConfig.dataDir,
         });
 
@@ -181,6 +234,11 @@ export async function printRoutes(app: FastifyInstance): Promise<void> {
       }
 
       try {
+        const overrides = resolveTimestampOverrides(
+          request.currentUser!,
+          parsed.data.financeReviewedAtDisplay,
+          parsed.data.bossSignedAtDisplay,
+        );
         const ctx = await prepareVoucherPrintContext(
           app,
           request.params.id,
@@ -196,6 +254,8 @@ export async function printRoutes(app: FastifyInstance): Promise<void> {
             paperSize: ctx.paperSize,
             showReprintWatermark: ctx.showReprintWatermark,
             signatureDataUrl: ctx.signatureDataUrl,
+            financeReviewedAtOverride: overrides.financeReviewedAtOverride,
+            bossSignedAtOverride: overrides.bossSignedAtOverride,
             dataDir: app.appConfig.dataDir,
           },
           app.chromiumPool,

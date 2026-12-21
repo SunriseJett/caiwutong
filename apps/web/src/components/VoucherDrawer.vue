@@ -3,7 +3,6 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import {
   FIELD_MAX_LENGTH,
   formatCentsToYuan,
-  validateAttachmentFileMeta,
   type VoucherDTO,
 } from '@caiwutong/shared';
 import { ApiError, apiFetch, apiFetchRaw } from '../lib/api';
@@ -43,10 +42,6 @@ const submitting = ref(false);
 const errorMsg = ref('');
 const successMsg = ref('');
 const reviewComment = ref('');
-const paymentRefNo = ref('');
-const paymentComment = ref('');
-const receiptFile = ref<File | null>(null);
-const receiptInputRef = ref<HTMLInputElement | null>(null);
 const signatureUrl = ref('');
 const printModalOpen = ref(false);
 
@@ -65,14 +60,6 @@ const canRemindBoss = computed(
     detail.value?.status === 'pending_boss',
 );
 
-const canMarkPaid = computed(
-  () => isFinanceUser.value && detail.value?.status === 'approved',
-);
-
-const canUploadExtraReceipt = computed(
-  () => isFinanceUser.value && detail.value?.status === 'paid',
-);
-
 const canPrint = computed(() => Boolean(detail.value && detail.value.status !== 'voided'));
 
 const travelNetCents = computed(() =>
@@ -81,10 +68,6 @@ const travelNetCents = computed(() =>
 
 const isNegativeTravel = computed(() =>
   detail.value ? isNegativeTravelSettlement(detail.value) : false,
-);
-
-const settleActionLabel = computed(() =>
-  isNegativeTravel.value ? '确认收款退回并归档' : '标记已打款',
 );
 
 const duplicateAttachments = computed(() =>
@@ -123,9 +106,6 @@ async function loadVoucherDetail(id: string | null): Promise<void> {
   errorMsg.value = '';
   successMsg.value = '';
   reviewComment.value = '';
-  paymentRefNo.value = '';
-  paymentComment.value = '';
-  clearReceiptSelection();
 
   if (!id || !props.open) {
     detail.value = null;
@@ -193,24 +173,6 @@ function closeDrawer(): void {
   emit('update:open', false);
 }
 
-function handleReceiptChange(event: Event): void {
-  const input = event.target as HTMLInputElement;
-  const file = input.files?.[0] ?? null;
-  if (!file) {
-    receiptFile.value = null;
-    return;
-  }
-  const fileErr = validateAttachmentFileMeta(file);
-  if (fileErr) {
-    errorMsg.value = fileErr;
-    receiptFile.value = null;
-    input.value = '';
-    return;
-  }
-  errorMsg.value = '';
-  receiptFile.value = file;
-}
-
 async function submitFinanceReview(action: 'approve' | 'reject'): Promise<void> {
   if (!detail.value || submitting.value) return;
   const comment = reviewComment.value.trim();
@@ -274,109 +236,6 @@ async function handleRemindBoss(): Promise<void> {
         : err instanceof Error
           ? err.message
           : '催办失败';
-  } finally {
-    submitting.value = false;
-  }
-}
-
-async function uploadPaymentReceipt(voucherId: string, file: File): Promise<void> {
-  const form = new FormData();
-  form.append('kind', 'payment_receipt');
-  form.append('file', file);
-  await apiFetch(`/api/vouchers/${encodeURIComponent(voucherId)}/attachments`, {
-    method: 'POST',
-    body: form,
-  });
-}
-
-function clearReceiptSelection(): void {
-  receiptFile.value = null;
-  if (receiptInputRef.value) {
-    receiptInputRef.value.value = '';
-  }
-}
-
-async function refreshVoucherQuietly(voucherId: string): Promise<void> {
-  try {
-    const refreshed = await apiFetch<{ voucher: VoucherDTO }>(
-      `/api/vouchers/${encodeURIComponent(voucherId)}`,
-    );
-    detail.value = refreshed.voucher;
-    emit('updated', refreshed.voucher);
-  } catch {
-    // Keep the primary action error visible if refresh fails
-  }
-}
-
-async function handleMarkPaid(): Promise<void> {
-  if (!detail.value || submitting.value) return;
-  const targetVoucherId = detail.value.id;
-  const targetVersion = detail.value.version;
-  submitting.value = true;
-  errorMsg.value = '';
-  successMsg.value = '';
-  let receiptUploaded = false;
-
-  try {
-    if (receiptFile.value) {
-      await uploadPaymentReceipt(targetVoucherId, receiptFile.value);
-      receiptUploaded = true;
-      clearReceiptSelection();
-    }
-
-    const res = await apiFetch<{ voucher: VoucherDTO }>(
-      `/api/vouchers/${encodeURIComponent(targetVoucherId)}/mark-paid`,
-      {
-        method: 'POST',
-        body: JSON.stringify({
-          version: targetVersion,
-          paymentRefNo: paymentRefNo.value.trim() || undefined,
-          comment: paymentComment.value.trim() || undefined,
-        }),
-      },
-    );
-    detail.value = res.voucher;
-    clearReceiptSelection();
-    successMsg.value = isNegativeTravel.value
-      ? '已确认收款退回并完成归档'
-      : '已标记打款并完成归档';
-    emit('updated', res.voucher);
-  } catch (err) {
-    errorMsg.value =
-      err instanceof ApiError
-        ? err.message
-        : err instanceof Error
-          ? err.message
-          : '结算操作失败';
-    if (receiptUploaded) {
-      await refreshVoucherQuietly(targetVoucherId);
-    }
-  } finally {
-    submitting.value = false;
-  }
-}
-
-async function handleUploadExtraReceipt(): Promise<void> {
-  if (!detail.value || !receiptFile.value || submitting.value) return;
-  submitting.value = true;
-  errorMsg.value = '';
-  successMsg.value = '';
-  try {
-    await uploadPaymentReceipt(detail.value.id, receiptFile.value);
-    const refreshed = await apiFetch<{ voucher: VoucherDTO }>(
-      `/api/vouchers/${encodeURIComponent(detail.value.id)}`,
-    );
-    detail.value = refreshed.voucher;
-    clearReceiptSelection();
-    successMsg.value = '回单附件已补充上传';
-    emit('updated', refreshed.voucher);
-  } catch (err) {
-    errorMsg.value =
-      err instanceof ApiError
-        ? err.message
-        : err instanceof Error
-          ? err.message
-          : '回单上传失败';
   } finally {
     submitting.value = false;
   }
@@ -580,6 +439,36 @@ function paymentMethodText(value: unknown): string {
                 </div>
               </template>
 
+              <template v-else-if="detail.type === 'corporate_transfer'">
+                <div class="col-span-2">
+                  <dt class="text-slate-500 inline">收款单位：</dt>
+                  <dd class="text-slate-900 font-medium inline">{{ String(detail.formData?.payeeName || '—') }}</dd>
+                </div>
+                <div class="col-span-2">
+                  <dt class="text-slate-500 inline">开户行 / 对公账号：</dt>
+                  <dd class="text-slate-900 tabular-nums inline">
+                    {{ String(detail.formData?.bankName || '—') }} / {{ String(detail.formData?.bankAccount || '—') }}
+                  </dd>
+                </div>
+                <div v-if="String(detail.formData?.contractNo ?? '').trim()" class="col-span-2">
+                  <dt class="text-slate-500 inline">合同/对账单号：</dt>
+                  <dd class="text-slate-900 font-mono inline">{{ String(detail.formData?.contractNo).trim() }}</dd>
+                </div>
+              </template>
+
+              <template v-else-if="detail.type === 'other'">
+                <div>
+                  <dt class="text-slate-500 inline">经办人：</dt>
+                  <dd class="text-slate-900 inline">
+                    {{ String(detail.formData?.handlerName || detail.applicantName || '—') }}
+                  </dd>
+                </div>
+                <div v-if="String(detail.formData?.otherCategory ?? '').trim()">
+                  <dt class="text-slate-500 inline">事项分类：</dt>
+                  <dd class="text-slate-900 inline">{{ String(detail.formData?.otherCategory).trim() }}</dd>
+                </div>
+              </template>
+
               <div v-if="String(detail.formData?.remark ?? '').trim()" class="col-span-2">
                 <dt class="text-slate-500 inline">备注：</dt>
                 <dd class="text-slate-900 inline">{{ String(detail.formData?.remark).trim() }}</dd>
@@ -742,99 +631,6 @@ function paymentMethodText(value: unknown): string {
                 @click="handleRemindBoss"
               >
                 催办老板签批
-              </button>
-            </div>
-          </section>
-
-          <section
-            v-if="canMarkPaid"
-            class="border border-surface-border rounded p-3 bg-emerald-50/50 space-y-2.5"
-          >
-            <div class="flex items-center justify-between gap-2">
-              <h3 class="text-xs font-semibold text-slate-900">{{ settleActionLabel }}</h3>
-              <span v-if="isNegativeTravel" class="text-xs font-semibold text-amber-700 tabular-nums">
-                应退回 ¥{{ formatCentsToYuan(Math.abs(travelNetCents ?? 0)) }}
-              </span>
-            </div>
-
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <div>
-                <label for="payment-ref-no" class="block text-[11px] text-slate-600 mb-1">
-                  {{ isNegativeTravel ? '退款收款凭证号（可选）' : '打款银行流水号（可选）' }}
-                </label>
-                <input
-                  id="payment-ref-no"
-                  v-model="paymentRefNo"
-                  type="text"
-                  :maxlength="FIELD_MAX_LENGTH.paymentRefNo"
-                  placeholder="例如：CCB-20261218-01"
-                  class="w-full px-2.5 py-1.5 text-xs bg-white border border-surface-border rounded-sm"
-                />
-              </div>
-              <div>
-                <label for="payment-receipt-file" class="block text-[11px] text-slate-600 mb-1">
-                  {{ isNegativeTravel ? '上传退款回单（可选）' : '上传打款回单（可选）' }}
-                </label>
-                <input
-                  id="payment-receipt-file"
-                  ref="receiptInputRef"
-                  type="file"
-                  accept="image/*,application/pdf"
-                  class="w-full text-xs text-slate-600"
-                  @change="handleReceiptChange"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label for="payment-comment" class="block text-[11px] text-slate-600 mb-1">
-                结算备注（可选）
-              </label>
-              <input
-                id="payment-comment"
-                v-model="paymentComment"
-                type="text"
-                :maxlength="FIELD_MAX_LENGTH.comment"
-                placeholder="填写网银回单备注或退款确认说明..."
-                class="w-full px-2.5 py-1.5 text-xs bg-white border border-surface-border rounded-sm"
-              />
-            </div>
-
-            <div class="flex justify-end">
-              <button
-                type="button"
-                data-testid="mark-paid-btn"
-                :disabled="submitting"
-                class="px-3.5 py-1.5 text-xs font-medium text-white bg-brand hover:bg-brand-hover rounded-sm disabled:opacity-50"
-                @click="handleMarkPaid"
-              >
-                {{ settleActionLabel }}
-              </button>
-            </div>
-          </section>
-
-          <section
-            v-if="canUploadExtraReceipt"
-            class="border border-surface-border rounded p-3 bg-slate-50 space-y-2"
-          >
-            <h3 class="text-xs font-semibold text-slate-800">补充上传打款/退款回单</h3>
-            <div class="flex flex-wrap items-center gap-2">
-              <input
-                ref="receiptInputRef"
-                data-testid="extra-receipt-file"
-                type="file"
-                accept="image/*,application/pdf"
-                class="flex-1 text-xs text-slate-600"
-                @change="handleReceiptChange"
-              />
-              <button
-                type="button"
-                data-testid="upload-extra-receipt-btn"
-                :disabled="!receiptFile || submitting"
-                class="px-3 py-1.5 text-xs font-medium text-brand bg-white border border-brand/30 rounded-sm hover:bg-brand-light disabled:opacity-50"
-                @click="handleUploadExtraReceipt"
-              >
-                上传回单
               </button>
             </div>
           </section>

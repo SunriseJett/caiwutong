@@ -11,7 +11,7 @@ import type { MockNotificationItem, NotificationProvider, NotifyMessage, NotifyT
 import { WebhookProvider } from './webhook.provider.js';
 import { WeComProvider } from './wecom.provider.js';
 
-const REMINDABLE_STATUSES: VoucherStatus[] = ['pending_finance', 'pending_boss', 'approved'];
+const REMINDABLE_STATUSES: VoucherStatus[] = ['pending_finance', 'pending_boss'];
 
 function formatYuan(cents: number): string {
   return `¥${(cents / 100).toFixed(2)}`;
@@ -26,7 +26,7 @@ function buildEventTitle(event: ApprovalAction, voucherNo: string): string {
     case 'finance_reject':
       return `单据已被财务驳回：${voucherNo}`;
     case 'boss_sign':
-      return `单据已签批待打款：${voucherNo}`;
+      return `单据已批准归档：${voucherNo}`;
     case 'boss_reject':
       return `单据已被老板驳回：${voucherNo}`;
     case 'mark_paid':
@@ -172,9 +172,6 @@ export class NotifyQueue {
         }
         if (event.toStatus === 'pending_boss') {
           return usersWithRole('boss');
-        }
-        if (event.toStatus === 'approved') {
-          return usersWithRole('finance');
         }
         return applicantTarget();
       }

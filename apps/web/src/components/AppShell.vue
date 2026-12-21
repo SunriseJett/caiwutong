@@ -14,14 +14,14 @@ interface NavItem {
 }
 
 const ROLE_LABELS: Record<UserRole, string> = {
-  hr: '人事',
+  hr: '行政',
   finance: '财务',
   boss: '老板',
   admin: '管理员',
 };
 
 const DEMO_SWITCH_USERS = [
-  { username: 'hr', label: '人事·张敏' },
+  { username: 'hr', label: '行政·张敏' },
   { username: 'finance', label: '财务·李会计' },
   { username: 'boss', label: '老板·王总' },
   { username: 'admin', label: '系统管理员' },
@@ -59,16 +59,16 @@ const navItems = computed<NavItem[]>(() => {
       visible: isBoss || isAdmin,
     },
     {
-      to: '/vouchers/new',
-      label: '新建报销/付款',
-      mobileLabel: '新建',
-      visible: isHr,
-    },
-    {
       to: '/ledger',
       label: '台账归档',
       mobileLabel: '台账',
       visible: isFinance || isBoss || isAdmin,
+    },
+    {
+      to: '/vouchers/new',
+      label: '新建报销/付款',
+      mobileLabel: '新建',
+      visible: isHr || isFinance,
     },
     {
       to: '/settings',

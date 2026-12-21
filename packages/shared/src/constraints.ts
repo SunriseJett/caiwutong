@@ -14,6 +14,8 @@ export const FIELD_MAX_LENGTH = {
   destination: 100,
   payeeName: 100,
   bankName: 100,
+  contractNo: 80,
+  otherCategory: 60,
   travelReason: 200,
   remark: 500,
   comment: 500,

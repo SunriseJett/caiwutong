@@ -26,6 +26,9 @@ const FORM_DATA_TEXT_LIMITS: Array<[string, string, number]> = [
   ['remark', '备注', FIELD_MAX_LENGTH.remark],
   ['payeeName', '收款人/单位名称', FIELD_MAX_LENGTH.payeeName],
   ['bankName', '开户银行', FIELD_MAX_LENGTH.bankName],
+  ['contractNo', '合同/对账单号', FIELD_MAX_LENGTH.contractNo],
+  ['handlerName', '经办人', FIELD_MAX_LENGTH.personName],
+  ['otherCategory', '事项分类', FIELD_MAX_LENGTH.otherCategory],
 ];
 
 const VALID_PAYMENT_METHODS = new Set(['bank_transfer', 'online_banking', 'cash']);
@@ -46,7 +49,13 @@ function createHistoricalDateSchema(label: string) {
 }
 
 export const userRoleSchema = z.enum(['hr', 'finance', 'boss', 'admin']);
-export const voucherTypeSchema = z.enum(['expense', 'travel', 'payment']);
+export const voucherTypeSchema = z.enum([
+  'expense',
+  'travel',
+  'payment',
+  'corporate_transfer',
+  'other',
+]);
 export const paperSizeSchema = z.enum(['A4_PORTRAIT', 'A5_LANDSCAPE']);
 export const notifyChannelSchema = z.enum(['mock', 'wecom', 'webhook']);
 
@@ -64,7 +73,7 @@ export const voucherItemSchema = z.object({
 });
 
 function validatePaymentAndTravelFormData(
-  type: 'expense' | 'travel' | 'payment' | undefined,
+  type: 'expense' | 'travel' | 'payment' | 'corporate_transfer' | 'other' | undefined,
   formData: Record<string, unknown> | undefined,
   occurredDate: string | undefined,
   ctx: z.RefinementCtx,
@@ -136,6 +145,33 @@ function validatePaymentAndTravelFormData(
           message: '对公转账/网银支付必须填写银行账号',
         });
       }
+    }
+  }
+
+  if (type === 'corporate_transfer') {
+    const payeeName = formData['payeeName'];
+    if (typeof payeeName !== 'string' || payeeName.trim().length === 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['formData', 'payeeName'],
+        message: '对公转账单据必须填写收款单位全称',
+      });
+    }
+    const bankName = formData['bankName'];
+    if (typeof bankName !== 'string' || bankName.trim().length === 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['formData', 'bankName'],
+        message: '对公转账单据必须填写开户银行',
+      });
+    }
+    const bankAccount = formData['bankAccount'];
+    if (typeof bankAccount !== 'string' || bankAccount.trim().length === 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['formData', 'bankAccount'],
+        message: '对公转账单据必须填写对公银行账号',
+      });
     }
   }
 

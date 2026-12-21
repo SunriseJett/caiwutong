@@ -77,7 +77,7 @@ function makeVoucher(overrides: Partial<VoucherDTO> = {}): VoucherDTO {
     status: 'pending_boss',
     applicantId: 'user-hr-1',
     applicantName: '张敏',
-    department: '行政人事部',
+    department: '综合部',
     title: '办公用品采购报销',
     occurredDate: '2026-12-18',
     totalAmountCents: 15850,
@@ -385,7 +385,7 @@ describe('Task 9: Image compression, SignaturePad, VoucherCreateView, BossSignLi
       const method = (init?.method ?? 'GET').toUpperCase();
       if (url === '/api/auth/session') return jsonResponse({ authenticated: true, user: hrUser, canRefresh: true });
       if (url === '/api/settings') return jsonResponse(makeSettings());
-      if (url.includes('type=payment') && url.includes('status=paid')) {
+      if (url.includes('type=payment') && url.includes('status=approved')) {
         return jsonResponse({ items: [paidLoan], total: 1, statusCounts: {} });
       }
       if (url.startsWith('/api/vouchers?mine=true')) {
@@ -743,7 +743,7 @@ describe('Task 9: Image compression, SignaturePad, VoucherCreateView, BossSignLi
     const payload = JSON.parse(String(signCall?.[1]?.body || '{}'));
     expect(payload.action).toBe('sign');
     expect(payload.signatureDataUrl).toMatch(/^data:image\/png;base64,/);
-    expect(detailWrapper.text()).toContain('已批准待付');
+    expect(detailWrapper.text()).toContain('已批准归档');
   });
 
   it('SettingsView manages users, token revocation, system/push settings, WW_verify upload, and APK info', async () => {
@@ -850,7 +850,7 @@ describe('Task 9: Image compression, SignaturePad, VoucherCreateView, BossSignLi
       const method = (init?.method ?? 'GET').toUpperCase();
       if (url === '/api/auth/session') return jsonResponse({ authenticated: true, user: hrUser, canRefresh: true });
       if (url === '/api/settings') return jsonResponse(makeSettings());
-      if (url.includes('type=payment') && url.includes('status=paid')) {
+      if (url.includes('type=payment') && url.includes('status=approved')) {
         return jsonResponse({ items: [], total: 0, statusCounts: {} });
       }
       if (url.startsWith('/api/vouchers?mine=true')) {
@@ -1066,7 +1066,7 @@ describe('Task 9: Image compression, SignaturePad, VoucherCreateView, BossSignLi
     const hrUser = makeUser({ roles: ['hr'] });
     const legacyVoucher = makeVoucher({
       id: 'v-legacy-dept',
-      department: '行政人事部',
+      department: '市场部',
       status: 'draft',
     });
     const savedBodies: Array<Record<string, unknown>> = [];
@@ -1109,9 +1109,9 @@ describe('Task 9: Image compression, SignaturePad, VoucherCreateView, BossSignLi
 
     const deptSelect = wrapper.get('[data-testid="field-department"]');
     expect(deptSelect.element.tagName).toBe('SELECT');
-    expect((deptSelect.element as HTMLSelectElement).value).toBe('人事部');
+    expect((deptSelect.element as HTMLSelectElement).value).toBe('综合部');
     expect(deptSelect.findAll('option').map((o) => o.text())).toEqual([
-      '人事部',
+      '综合部',
       '行政部',
       '财务部',
       '研发部',
@@ -1129,10 +1129,10 @@ describe('Task 9: Image compression, SignaturePad, VoucherCreateView, BossSignLi
     await router.push('/vouchers/new?edit=v-legacy-dept');
     await flushPromises();
     const editDeptSelect = wrapper.get('[data-testid="field-department"]');
-    expect((editDeptSelect.element as HTMLSelectElement).value).toBe('行政人事部');
+    expect((editDeptSelect.element as HTMLSelectElement).value).toBe('市场部');
     expect(editDeptSelect.findAll('option').map((o) => o.text())).toEqual([
-      '行政人事部',
-      '人事部',
+      '市场部',
+      '综合部',
       '行政部',
       '财务部',
       '研发部',
@@ -1380,7 +1380,7 @@ describe('Task 9: Image compression, SignaturePad, VoucherCreateView, BossSignLi
       id: 'v-rej-1',
       voucherNo: 'FY-20261219-002',
       applicantId: hrUser.id,
-      department: '人事部',
+      department: '综合部',
       title: '测试驳回重提',
       status: 'rejected',
       version: 3,
@@ -1464,5 +1464,378 @@ describe('Task 9: Image compression, SignaturePad, VoucherCreateView, BossSignLi
     expect(detailEditBtn.text()).toContain('去修改并重提');
     expect(detailEditBtn.attributes('href')).toBe('/vouchers/v-rej-1/edit');
     detailWrap.unmount();
+  });
+
+  it('supports corporate_transfer and other tabs on VoucherCreateView with isolated fields and edit hydration', async () => {
+    const hrUser = makeUser(['hr'], { id: 'u-hr', realName: '张敏' });
+    const postedPayloads: Array<Record<string, unknown>> = [];
+    const existingOtherVoucher = makeVoucher({
+      id: 'v-other-edit-1',
+      voucherNo: 'QT-20261221-001',
+      type: 'other',
+      status: 'draft',
+      applicantId: 'u-hr',
+      applicantName: '张敏',
+      department: '综合部',
+      title: '园区停车位押金',
+      occurredDate: '2026-12-20',
+      totalAmountCents: 50000,
+      totalAmountUpper: '伍佰元整',
+      formData: {
+        handlerName: '张敏',
+        otherCategory: '押金/保证金',
+        remark: '退租可退',
+      },
+      items: [
+        {
+          id: 'item-other-1',
+          category: '押金/保证金',
+          description: '月卡押金',
+          itemDate: '2026-12-20',
+          quantity: 1,
+          amountCents: 50000,
+        },
+      ],
+    });
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url === '/api/auth/session') {
+        return jsonResponse({ authenticated: true, user: hrUser, canRefresh: true });
+      }
+      if (url === '/api/settings') return jsonResponse(makeSettings());
+      if (url.startsWith('/api/vouchers?')) {
+        return jsonResponse({ items: [], total: 0, statusCounts: {} });
+      }
+      if (url === '/api/vouchers' && method === 'POST') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        postedPayloads.push(body);
+        return jsonResponse(
+          {
+            voucher: makeVoucher({
+              id: `v-new-${postedPayloads.length}`,
+              voucherNo: body['type'] === 'corporate_transfer' ? 'DG-20261221-001' : 'QT-20261221-002',
+              type: body['type'] as VoucherDTO['type'],
+              status: 'draft',
+              title: String(body['title'] ?? ''),
+              formData: (body['formData'] as Record<string, unknown>) ?? {},
+            }),
+          },
+          201,
+        );
+      }
+      if (url === '/api/vouchers/v-other-edit-1' && method === 'GET') {
+        return jsonResponse({ voucher: existingOtherVoucher });
+      }
+      return jsonResponse({}, 404);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const auth = useAuthStore();
+    await auth.initAuth();
+
+    const router = createAppRouter(createMemoryHistory());
+    await router.push('/vouchers/new');
+    await router.isReady();
+
+    const wrapper = mount(VoucherCreateView, { global: { plugins: [router] } });
+    await flushPromises();
+
+    // 1. All 5 tabs are rendered
+    for (const t of ['expense', 'travel', 'payment', 'corporate_transfer', 'other']) {
+      expect(wrapper.find(`[data-testid="type-tab-${t}"]`).exists()).toBe(true);
+    }
+
+    // 2. Corporate transfer tab validates required bank fields and submits normalized bankAccount
+    await wrapper.get('[data-testid="type-tab-corporate_transfer"]').trigger('click');
+    expect(wrapper.find('[data-testid="field-payment-type"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="field-transfer-payee"]').exists()).toBe(true);
+
+    await wrapper.get('[data-testid="field-title"]').setValue('供应商货款结算');
+    await wrapper.get('[data-testid="item-desc-0"]').setValue('首批货款');
+    await wrapper.get('[data-testid="item-amount-0"]').setValue('8800.00');
+
+    // Missing payee rejected client-side
+    await wrapper.get('[data-testid="save-draft-btn"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.text()).toContain('对公转账单据必须填写收款单位全称');
+    expect(postedPayloads).toHaveLength(0);
+
+    await wrapper.get('[data-testid="field-transfer-payee"]').setValue('华星实业有限公司');
+    await wrapper.get('[data-testid="field-transfer-bank-name"]').setValue('招商银行高新支行');
+    await wrapper.get('[data-testid="field-transfer-bank-account"]').setValue('7559 0123 4567 890');
+    await wrapper.get('[data-testid="field-transfer-contract-no"]').setValue('HT-2026-099');
+    await wrapper.get('[data-testid="save-draft-btn"]').trigger('click');
+    await flushPromises();
+
+    expect(postedPayloads).toHaveLength(1);
+    expect(postedPayloads[0]).toMatchObject({
+      type: 'corporate_transfer',
+      formData: {
+        payeeName: '华星实业有限公司',
+        bankName: '招商银行高新支行',
+        bankAccount: '755901234567890',
+        paymentMethod: 'bank_transfer',
+        contractNo: 'HT-2026-099',
+      },
+    });
+
+    // 3. Other tab excludes expense/travel/payment/corporate fields and submits type: 'other'
+    // Reset to clean new form first
+    await wrapper.get('[data-testid="cancel-edit-btn"]').trigger('click');
+    await flushPromises();
+    await wrapper.get('[data-testid="type-tab-other"]').trigger('click');
+    expect(wrapper.find('[data-testid="other-scope-hint"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="field-actual-claimant"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="field-actual-traveler"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="field-payment-type"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="field-transfer-payee"]').exists()).toBe(false);
+
+    await wrapper.get('[data-testid="field-title"]').setValue('园区门禁押金');
+    await wrapper.get('[data-testid="field-other-category"]').setValue('押金/保证金');
+    await wrapper.get('[data-testid="item-desc-0"]').setValue('门禁卡押金');
+    await wrapper.get('[data-testid="item-amount-0"]').setValue('300.00');
+    await wrapper.get('[data-testid="save-draft-btn"]').trigger('click');
+    await flushPromises();
+
+    expect(postedPayloads).toHaveLength(2);
+    expect(postedPayloads[1]).toMatchObject({
+      type: 'other',
+      formData: {
+        handlerName: '张敏',
+        otherCategory: '押金/保证金',
+      },
+    });
+
+    // 4. Editing an existing 'other' voucher hydrates properly
+    await router.push('/vouchers/v-other-edit-1/edit');
+    await flushPromises();
+    expect((wrapper.get('[data-testid="field-other-category"]').element as HTMLInputElement).value).toBe(
+      '押金/保证金',
+    );
+    expect((wrapper.get('[data-testid="field-other-remark"]').element as HTMLInputElement).value).toBe(
+      '退租可退',
+    );
+    wrapper.unmount();
+  });
+
+  it('excludes bank_transfer from payment method dropdown on new payment vouchers while preserving legacy edits', async () => {
+    const hrUser = makeUser({ roles: ['hr'] });
+    const legacyPaymentVoucher = makeVoucher({
+      id: 'v-legacy-bank-transfer',
+      voucherNo: 'FK-20261201-001',
+      type: 'payment',
+      status: 'rejected',
+      applicantId: hrUser.id,
+      title: '历史对公转账付款单',
+      formData: {
+        paymentType: '员工借款',
+        payeeName: '张敏',
+        paymentMethod: 'bank_transfer',
+        bankName: '招商银行高新支行',
+        bankAccount: '6222021001111234',
+        expectedRepayDate: '2027-01-15',
+      },
+    });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === '/api/auth/session') {
+          return jsonResponse({ authenticated: true, user: hrUser, canRefresh: true });
+        }
+        if (url === '/api/settings') return jsonResponse(makeSettings());
+        if (url === '/api/vouchers/v-legacy-bank-transfer') {
+          return jsonResponse({ voucher: legacyPaymentVoucher });
+        }
+        if (url.startsWith('/api/vouchers?')) {
+          return jsonResponse({ items: [], total: 0, statusCounts: {} });
+        }
+        return jsonResponse({}, 200);
+      }),
+    );
+
+    const auth = useAuthStore();
+    await auth.initAuth();
+
+    const router = createAppRouter(createMemoryHistory());
+    await router.push('/vouchers/new');
+    await router.isReady();
+
+    const wrapper = mount(VoucherCreateView, { global: { plugins: [router] } });
+    await flushPromises();
+
+    // New payment voucher: defaults to online_banking, no bank_transfer option
+    await wrapper.get('[data-testid="type-tab-payment"]').trigger('click');
+    const methodSelect = wrapper.get('[data-testid="field-payment-method"]');
+    expect((methodSelect.element as HTMLSelectElement).value).toBe('online_banking');
+    expect(methodSelect.findAll('option').map((o) => o.text().trim())).toEqual(['网银支付', '现金']);
+
+    // Missing bank info uses 网银支付 wording (not 对公转账/网银支付)
+    await wrapper.get('[data-testid="field-title"]').setValue('新网银借款单');
+    await wrapper.get('[data-testid="item-desc-0"]').setValue('备用金');
+    await wrapper.get('[data-testid="item-amount-0"]').setValue('500.00');
+    await wrapper.get('[data-testid="save-draft-btn"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.text()).toContain('网银支付必须填写开户银行');
+    expect(wrapper.text()).not.toContain('对公转账/网银支付');
+
+    // Editing a legacy payment voucher with bank_transfer preserves it
+    await router.push('/vouchers/v-legacy-bank-transfer/edit');
+    await flushPromises();
+    const legacySelect = wrapper.get('[data-testid="field-payment-method"]');
+    expect((legacySelect.element as HTMLSelectElement).value).toBe('bank_transfer');
+    expect(legacySelect.findAll('option').map((o) => o.text().trim())).toEqual([
+      '网银支付',
+      '现金',
+      '对公转账（历史记录）',
+    ]);
+
+    wrapper.unmount();
+  });
+
+  it('resets applicant defaults, draft inputs, and personal lists when switching accounts on /vouchers/new', async () => {
+    const financeUser = makeUser({
+      id: 'user-fin-1',
+      username: 'finance',
+      realName: '李会计',
+      roles: ['finance'],
+    });
+    const hrUser = makeUser({
+      id: 'user-hr-1',
+      username: 'hr',
+      realName: '张敏',
+      roles: ['hr'],
+    });
+    const bossUser = makeUser({
+      id: 'user-boss-1',
+      username: 'boss',
+      realName: '王总',
+      roles: ['boss'],
+    });
+
+    const financeVoucher = makeVoucher({
+      id: 'v-fin-own',
+      voucherNo: 'FY-20261221-FIN',
+      applicantId: financeUser.id,
+      applicantName: financeUser.realName,
+      title: '财务自己的报销单',
+    });
+    const hrVoucher = makeVoucher({
+      id: 'v-hr-own',
+      voucherNo: 'FY-20261221-HR',
+      applicantId: hrUser.id,
+      applicantName: hrUser.realName,
+      title: '行政自己的报销单',
+    });
+    const financeLoan = makeVoucher({
+      id: 'loan-fin-1',
+      voucherNo: 'FK-20261220-FIN',
+      type: 'payment',
+      status: 'paid',
+      applicantId: financeUser.id,
+      applicantName: financeUser.realName,
+      title: '财务借款单',
+      formData: { paymentType: '员工借款' },
+    });
+    const hrLoan = makeVoucher({
+      id: 'loan-hr-1',
+      voucherNo: 'FK-20261220-HR',
+      type: 'payment',
+      status: 'paid',
+      applicantId: hrUser.id,
+      applicantName: hrUser.realName,
+      title: '行政借款单',
+      formData: { paymentType: '员工借款' },
+    });
+
+    let activeUser: UserDTO = financeUser;
+    const voucherRequestsByUser: Array<{ userId: string; url: string }> = [];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (url === '/api/auth/session') {
+          return jsonResponse({ authenticated: true, user: activeUser, canRefresh: true });
+        }
+        if (url === '/api/auth/login' && method === 'POST') {
+          const body = JSON.parse(String(init?.body ?? '{}')) as { username?: string };
+          if (body.username === 'hr') activeUser = hrUser;
+          else if (body.username === 'boss') activeUser = bossUser;
+          else activeUser = financeUser;
+          return jsonResponse({ user: activeUser });
+        }
+        if (url === '/api/settings') return jsonResponse(makeSettings());
+        if (url.startsWith('/api/vouchers?')) {
+          voucherRequestsByUser.push({ userId: activeUser.id, url });
+          if (url.includes('type=payment') && url.includes('status=approved')) {
+            const loan = activeUser.id === financeUser.id ? financeLoan : hrLoan;
+            return jsonResponse({ items: [loan], total: 1, statusCounts: {} });
+          }
+          const mine = activeUser.id === financeUser.id ? financeVoucher : hrVoucher;
+          return jsonResponse({ items: [mine], total: 1, statusCounts: {} });
+        }
+        return jsonResponse({}, 200);
+      }),
+    );
+
+    const auth = useAuthStore();
+    await auth.initAuth();
+
+    const router = createAppRouter(createMemoryHistory());
+    await router.push('/vouchers/new');
+    await router.isReady();
+
+    const wrapper = mount(VoucherCreateView, { global: { plugins: [router] } });
+    await flushPromises();
+
+    // Initially logged in as finance (李会计)
+    expect((wrapper.get('[data-testid="field-department"]').element as HTMLSelectElement).value).toBe('财务部');
+    expect((wrapper.get('[data-testid="field-actual-claimant"]').element as HTMLInputElement).value).toBe('李会计');
+    expect(wrapper.text()).toContain('财务自己的报销单');
+
+    await wrapper.get('[data-testid="field-title"]').setValue('切换前未保存草稿');
+    await wrapper.get('[data-testid="type-tab-travel"]').trigger('click');
+    expect((wrapper.get('[data-testid="field-actual-traveler"]').element as HTMLInputElement).value).toBe('李会计');
+    expect(wrapper.get('[data-testid="field-related-loan"]').text()).toContain('FK-20261220-FIN');
+    await wrapper.get('[data-testid="type-tab-other"]').trigger('click');
+    expect((wrapper.get('[data-testid="field-other-handler"]').element as HTMLInputElement).value).toBe('李会计');
+
+    // Switch demo user from finance -> hr while staying on /vouchers/new
+    await auth.loginDemo('hr');
+    await flushPromises();
+
+    expect((wrapper.get('[data-testid="field-title"]').element as HTMLInputElement).value).toBe('');
+    expect((wrapper.get('[data-testid="field-department"]').element as HTMLSelectElement).value).toBe('综合部');
+    expect((wrapper.get('[data-testid="field-other-handler"]').element as HTMLInputElement).value).toBe('张敏');
+    expect(wrapper.text()).toContain('行政自己的报销单');
+    expect(wrapper.text()).not.toContain('财务自己的报销单');
+
+    await wrapper.get('[data-testid="type-tab-expense"]').trigger('click');
+    expect((wrapper.get('[data-testid="field-actual-claimant"]').element as HTMLInputElement).value).toBe('张敏');
+
+    await wrapper.get('[data-testid="type-tab-travel"]').trigger('click');
+    expect((wrapper.get('[data-testid="field-actual-traveler"]').element as HTMLInputElement).value).toBe('张敏');
+    const hrLoanText = wrapper.get('[data-testid="field-related-loan"]').text();
+    expect(hrLoanText).toContain('FK-20261220-HR');
+    expect(hrLoanText).not.toContain('FK-20261220-FIN');
+
+    // Switching back to finance resets default department to 财务部
+    await auth.loginDemo('finance');
+    await flushPromises();
+    expect((wrapper.get('[data-testid="field-department"]').element as HTMLSelectElement).value).toBe('财务部');
+
+    // Switching to boss clears personal data without issuing voucher list fetches for boss
+    const requestCountBeforeBoss = voucherRequestsByUser.length;
+    await auth.loginDemo('boss');
+    await flushPromises();
+    expect(voucherRequestsByUser.length).toBe(requestCountBeforeBoss);
+    expect(wrapper.text()).not.toContain('行政自己的报销单');
+
+    wrapper.unmount();
   });
 });

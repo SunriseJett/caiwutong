@@ -487,10 +487,71 @@ describe('qrcode-svg and UI shell components', () => {
     expect(wrapper.text()).toContain('待老板签批：BX-20261218-001');
     expect(wrapper.find('svg[aria-label="扫码直达单据详情"]').exists()).toBe(true);
 
-    // Non-hr user navigating to /vouchers/new is redirected to default route
+    // Non-hr/finance user navigating to /vouchers/new is redirected to default route
     await router.push('/vouchers/new');
     await flushPromises();
     expect(router.currentRoute.value.path).toBe('/boss/pending');
+
+    wrapper.unmount();
+  });
+
+  it('shows 新建报销/付款 after 台账归档 for finance and permits /vouchers/new and /vouchers/:id/edit routes', async () => {
+    const finance = makeUser({ roles: ['finance'] });
+    const store = useAuthStore();
+    store.user.value = finance;
+    store.initialized.value = true;
+    store.settings.value = {
+      companyName: '测试科技',
+      defaultPaperSize: 'A4_PORTRAIT',
+      allowSelfApproval: false,
+      showReprintWatermarkByDefault: true,
+      notifyChannel: 'mock',
+      wecomSecretConfigured: false,
+      overdueRemindHours: 24,
+      demoMode: true,
+    };
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === '/api/app/version') {
+          return jsonResponse({ hasApk: false });
+        }
+        if (url === '/api/notifications/mock-feed') {
+          return jsonResponse({ items: [] });
+        }
+        return jsonResponse({}, 200);
+      }),
+    );
+
+    const router = createAppRouter(createMemoryHistory());
+    await router.push('/finance');
+    await router.isReady();
+
+    const wrapper = mount(AppShell, {
+      global: { plugins: [router] },
+      slots: { default: '<div>主内容</div>' },
+    });
+    await flushPromises();
+
+    const desktopLinks = wrapper
+      .findAll('nav[aria-label="主导航"] a')
+      .map((a) => a.text().trim());
+    expect(desktopLinks).toEqual(['财务工作台', '台账归档', '新建报销/付款']);
+
+    const mobileLinks = wrapper
+      .findAll('nav[aria-label="移动端快捷导航"] a')
+      .map((a) => a.text().trim());
+    expect(mobileLinks).toEqual(['工作台', '台账', '新建']);
+
+    await router.push('/vouchers/new');
+    await flushPromises();
+    expect(router.currentRoute.value.path).toBe('/vouchers/new');
+
+    await router.push('/vouchers/v-123/edit');
+    await flushPromises();
+    expect(router.currentRoute.value.path).toBe('/vouchers/v-123/edit');
 
     wrapper.unmount();
   });

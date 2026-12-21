@@ -4,7 +4,7 @@ export const ALLOWED_TRANSITIONS: Record<VoucherStatus, readonly VoucherStatus[]
   draft: ['pending_finance', 'voided'],
   pending_finance: ['pending_boss', 'rejected'],
   pending_boss: ['approved', 'rejected'],
-  approved: ['paid'],
+  approved: [],
   rejected: ['pending_finance', 'voided'],
   paid: [],
   voided: [],

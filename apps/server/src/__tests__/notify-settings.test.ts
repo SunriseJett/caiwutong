@@ -64,7 +64,7 @@ async function createDraftVoucher(
     headers: { authorization: `Bearer ${token}` },
     payload: {
       type: 'expense',
-      department: '行政人事部',
+      department: '综合部',
       title,
       occurredDate: '2026-12-18',
       items: [

@@ -11,20 +11,24 @@ export const VOUCHER_TYPE_LABELS: Record<VoucherType, string> = {
   expense: '日常报销',
   travel: '差旅报销',
   payment: '借款/付款',
+  corporate_transfer: '对公转账',
+  other: '其他',
 };
 
 export const VOUCHER_TYPE_FULL_LABELS: Record<VoucherType, string> = {
   expense: '日常费用报销单',
   travel: '差旅费报销单',
   payment: '借款/付款申请单',
+  corporate_transfer: '对公转账申请单',
+  other: '其他事项申请单',
 };
 
 export const VOUCHER_STATUS_LABELS: Record<VoucherStatus, string> = {
   draft: '草稿',
   pending_finance: '待财务审',
   pending_boss: '待老板签',
-  approved: '已批准待付',
-  paid: '已打款归档',
+  approved: '已批准归档',
+  paid: '已批准归档',
   rejected: '已驳回',
   voided: '已作废',
 };

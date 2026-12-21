@@ -24,7 +24,7 @@ import { formatFileSize } from '../lib/voucher-format';
 type SettingsTab = 'users' | 'system' | 'notify' | 'apk';
 
 const ALL_ROLES: Array<{ value: UserRole; label: string }> = [
-  { value: 'hr', label: '人事提单' },
+  { value: 'hr', label: '行政提单' },
   { value: 'finance', label: '财务审核' },
   { value: 'boss', label: '老板签批' },
   { value: 'admin', label: '系统管理' },

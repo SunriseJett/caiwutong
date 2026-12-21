@@ -119,3 +119,103 @@ export function validateDateRange(
   }
   return null;
 }
+
+const PRINT_DATETIME_RE = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}):(\d{2})$/;
+
+function getDateTimeParts(
+  date: Date,
+  timeZone: string,
+): { date: string; time: string } {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(date);
+    const lookup = (type: Intl.DateTimeFormatPartTypes) =>
+      parts.find((p) => p.type === type)?.value ?? '';
+    const year = lookup('year').padStart(4, '0');
+    const month = lookup('month').padStart(2, '0');
+    const day = lookup('day').padStart(2, '0');
+    const hourRaw = lookup('hour').padStart(2, '0');
+    const hour = hourRaw === '24' ? '00' : hourRaw;
+    const minute = lookup('minute').padStart(2, '0');
+    if (year && month && day && hour && minute) {
+      return { date: `${year}-${month}-${day}`, time: `${hour}:${minute}` };
+    }
+  } catch {
+    // Fallback to runtime local time if timezone lookup fails
+  }
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return {
+    date: fallbackLocalDateString(date),
+    time: `${pad(date.getHours())}:${pad(date.getMinutes())}`,
+  };
+}
+
+/**
+ * Formats a Date or ISO timestamp into `YYYY-MM-DDTHH:mm` in the configured business timezone.
+ */
+export function formatDateTimeLocalString(
+  input: string | Date | null | undefined,
+  timeZone: string = DEFAULT_BUSINESS_TIMEZONE,
+): string {
+  if (!input) {
+    return '';
+  }
+  const date = input instanceof Date ? input : new Date(input);
+  if (Number.isNaN(date.getTime())) {
+    return '';
+  }
+  const parts = getDateTimeParts(date, timeZone);
+  return `${parts.date}T${parts.time}`;
+}
+
+/**
+ * Validates a print-time override (`YYYY-MM-DD HH:mm` or `YYYY-MM-DDTHH:mm`) within allowed bounds
+ * (`>= 2018-01-01 00:00` and `<= current minute` in business timezone).
+ */
+export function validatePrintTimestampOverride(
+  raw: string,
+  label = '审批时间',
+  now: Date = new Date(),
+  timeZone: string = DEFAULT_BUSINESS_TIMEZONE,
+): { value: string | null; error: string | null } {
+  const trimmed = raw.trim();
+  const match = PRINT_DATETIME_RE.exec(trimmed);
+  if (!match) {
+    return {
+      value: null,
+      error: `${label}格式无效（需为 YYYY-MM-DD HH:mm）`,
+    };
+  }
+  const datePart = match[1]!;
+  const hour = Number(match[2]);
+  const minute = Number(match[3]);
+  if (!isValidCalendarDate(datePart) || hour < 0 || hour > 23 || minute < 0 || minute > 59) {
+    return {
+      value: null,
+      error: `${label}不是有效的日期时间`,
+    };
+  }
+  const normalized = `${datePart} ${match[2]!}:${match[3]!}`;
+  if (datePart < MIN_ALLOWED_DATE) {
+    return {
+      value: null,
+      error: `${label}不能早于 ${MIN_ALLOWED_DATE} 00:00`,
+    };
+  }
+  const nowParts = getDateTimeParts(now, timeZone);
+  const nowNormalized = `${nowParts.date} ${nowParts.time}`;
+  if (normalized > nowNormalized) {
+    return {
+      value: null,
+      error: `${label}不能晚于当前时间（${nowNormalized}）`,
+    };
+  }
+  return { value: normalized, error: null };
+}
