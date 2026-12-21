@@ -70,6 +70,11 @@ CREATE TABLE IF NOT EXISTS vouchers (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS vouchers_no_unique ON vouchers(voucher_no);
 CREATE INDEX IF NOT EXISTS vouchers_status_idx ON vouchers(status);
+CREATE INDEX IF NOT EXISTS vouchers_status_created_idx ON vouchers(status, created_at, voucher_no);
+CREATE INDEX IF NOT EXISTS vouchers_applicant_created_idx ON vouchers(applicant_id, created_at);
+CREATE INDEX IF NOT EXISTS vouchers_occurred_date_idx ON vouchers(occurred_date);
+CREATE INDEX IF NOT EXISTS vouchers_type_idx ON vouchers(type);
+CREATE INDEX IF NOT EXISTS vouchers_created_idx ON vouchers(created_at, voucher_no);
 
 CREATE TABLE IF NOT EXISTS voucher_items (
   id TEXT PRIMARY KEY,

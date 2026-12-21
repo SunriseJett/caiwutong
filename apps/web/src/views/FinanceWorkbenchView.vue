@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue';
 import {
   FIELD_MAX_LENGTH,
   MIN_ALLOWED_DATE,
@@ -13,13 +13,17 @@ import {
 } from '@caiwutong/shared';
 import { ApiError, apiFetch } from '../lib/api';
 import {
+  DATE_RANGE_PRESETS,
   VOUCHER_STATUS_BADGE_CLASS,
   VOUCHER_STATUS_LABELS,
   VOUCHER_TYPE_LABELS,
+  type DateRangePreset,
   type VoucherListResponse,
   buildVoucherQueryString,
   formatYuan,
+  resolveDateRangePreset,
 } from '../lib/voucher-format';
+import PaginationBar from '../components/PaginationBar.vue';
 import VoucherDrawer from '../components/VoucherDrawer.vue';
 
 type StatusTabKey = VoucherStatus | '';
@@ -110,6 +114,10 @@ function validateFilterDates(): boolean {
 }
 
 const items = ref<VoucherDTO[]>([]);
+const total = ref(0);
+const page = ref(1);
+const pageSize = ref(20);
+const tableWrapperRef = ref<HTMLDivElement | null>(null);
 const statusCounts = ref<Record<VoucherStatus, number>>({
   draft: 0,
   pending_finance: 0,
@@ -148,9 +156,14 @@ function closeDrawerSelection(): void {
   selectedVoucherId.value = null;
 }
 
-async function fetchVouchers(options: { preserveDrawer?: boolean } = {}): Promise<void> {
+async function fetchVouchers(
+  options: { preserveDrawer?: boolean; resetPage?: boolean } = {},
+): Promise<void> {
   if (!validateFilterDates()) {
     return;
+  }
+  if (options.resetPage) {
+    page.value = 1;
   }
   const seq = ++fetchSeq;
   loading.value = true;
@@ -162,10 +175,18 @@ async function fetchVouchers(options: { preserveDrawer?: boolean } = {}): Promis
       q: filterQuery.value,
       fromDate: fromDate.value,
       toDate: toDate.value,
+      page: page.value,
+      pageSize: pageSize.value,
     });
     const res = await apiFetch<VoucherListResponse>(`/api/vouchers?${qs}`);
     if (seq !== fetchSeq) return;
+    if (res.total > 0 && res.items.length === 0 && page.value > 1) {
+      page.value = Math.max(1, Math.ceil(res.total / pageSize.value));
+      void fetchVouchers(options);
+      return;
+    }
     items.value = res.items;
+    total.value = res.total;
     statusCounts.value = res.statusCounts;
     if (
       !options.preserveDrawer &&
@@ -200,7 +221,16 @@ function selectStatusTab(key: StatusTabKey): void {
     closeDrawerSelection();
   }
   activeStatus.value = key;
-  void fetchVouchers();
+  void fetchVouchers({ resetPage: true });
+}
+
+function applyDatePreset(preset: DateRangePreset): void {
+  const today = getTodayDateString();
+  todayDate.value = today;
+  const range = resolveDateRangePreset(preset, today);
+  fromDate.value = range.fromDate;
+  toDate.value = range.toDate;
+  void fetchVouchers({ resetPage: true });
 }
 
 function resetFilters(): void {
@@ -208,12 +238,33 @@ function resetFilters(): void {
   filterQuery.value = '';
   fromDate.value = '';
   toDate.value = '';
+  void fetchVouchers({ resetPage: true });
+}
+
+function handlePageChange(nextPage: number): void {
+  page.value = nextPage;
+  void fetchVouchers();
+}
+
+function handlePageSizeChange(nextSize: number): void {
+  pageSize.value = nextSize;
+  page.value = 1;
   void fetchVouchers();
 }
 
 function openRowDrawer(voucher: VoucherDTO): void {
   selectedVoucherId.value = voucher.id;
   drawerOpen.value = true;
+}
+
+async function scrollRowIntoView(voucherId: string): Promise<void> {
+  await nextTick();
+  const wrapper = tableWrapperRef.value;
+  if (!wrapper) return;
+  const rowEl = wrapper.querySelector<HTMLElement>(`[data-testid="voucher-row-${voucherId}"]`);
+  if (rowEl && typeof rowEl.scrollIntoView === 'function') {
+    rowEl.scrollIntoView({ block: 'nearest' });
+  }
 }
 
 function handleTableKeydown(event: KeyboardEvent): void {
@@ -232,6 +283,7 @@ function handleTableKeydown(event: KeyboardEvent): void {
   const nextVoucher = items.value[nextIndex];
   if (nextVoucher) {
     openRowDrawer(nextVoucher);
+    void scrollRowIntoView(nextVoucher.id);
   }
 }
 
@@ -312,7 +364,7 @@ onUnmounted(() => {
       <form
         novalidate
         class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2 items-end"
-        @submit.prevent="fetchVouchers()"
+        @submit.prevent="fetchVouchers({ resetPage: true })"
       >
         <div class="lg:col-span-2">
           <label for="wb-filter-type" class="block text-[11px] text-slate-600 mb-1">单据类型</label>
@@ -384,6 +436,20 @@ onUnmounted(() => {
           </button>
         </div>
       </form>
+
+      <div class="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+        <span>快捷日期：</span>
+        <button
+          v-for="preset in DATE_RANGE_PRESETS"
+          :key="preset.key"
+          type="button"
+          :data-testid="`wb-date-preset-${preset.key}`"
+          class="px-2 py-0.5 border border-surface-border rounded-sm bg-slate-50 text-slate-700 hover:bg-slate-100 hover:border-slate-300"
+          @click="applyDatePreset(preset.key)"
+        >
+          {{ preset.label }}
+        </button>
+      </div>
     </section>
 
     <div
@@ -400,6 +466,7 @@ onUnmounted(() => {
         class="min-w-0 bg-white border border-surface-border rounded overflow-hidden"
       >
         <div
+          ref="tableWrapperRef"
           tabindex="0"
           role="region"
           aria-labelledby="workbench-table-caption"
@@ -485,6 +552,14 @@ onUnmounted(() => {
             </tbody>
           </table>
         </div>
+        <PaginationBar
+          :total="total"
+          :page="page"
+          :page-size="pageSize"
+          :disabled="loading"
+          @update:page="handlePageChange"
+          @update:page-size="handlePageSizeChange"
+        />
       </section>
 
       <div v-if="drawerOpen" class="lg:col-span-7 min-w-0">

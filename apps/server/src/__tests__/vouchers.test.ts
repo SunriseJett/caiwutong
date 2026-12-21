@@ -1690,4 +1690,113 @@ describe('Voucher Lifecycle, Optimistic Locking, Anti-Self-Approval & Ledger Exp
       await app.close();
     }
   });
+
+  it('paginates /api/vouchers via SQL, aggregates totals & statusCounts, omits items, escapes LIKE wildcards, and exports full CSV', async () => {
+    const dataDir = createTempDir();
+    const app = await buildApp({ dataDir, demoSeed: true });
+    try {
+      const hr = await loginAs(app, 'hr');
+      const finance = await loginAs(app, 'finance');
+
+      const expectedTotalCents = Array.from({ length: 25 }, (_, i) => (i + 1) * 100).reduce(
+        (sum, n) => sum + n,
+        0,
+      );
+
+      for (let i = 0; i < 25; i += 1) {
+        const title = i === 0 ? '特殊100%测试_报销单' : `批量报销单-${String(i + 1).padStart(2, '0')}`;
+        const createRes = await app.inject({
+          method: 'POST',
+          url: '/api/vouchers',
+          headers: { authorization: `Bearer ${hr.accessToken}` },
+          payload: {
+            type: 'expense',
+            department: '综合部',
+            title,
+            occurredDate: '2026-11-15',
+            submitImmediately: i < 22,
+            items: [
+              {
+                category: '办公费',
+                description: `明细-${i + 1}`,
+                itemDate: '2026-11-15',
+                amountCents: (i + 1) * 100,
+              },
+            ],
+            formData: { actualClaimant: '张敏' },
+          },
+        });
+        expect(createRes.statusCode).toBe(201);
+      }
+
+      // 1. Scoped date page 1 (pageSize=10)
+      const p1Res = await app.inject({
+        method: 'GET',
+        url: '/api/vouchers?fromDate=2026-11-15&toDate=2026-11-15&page=1&pageSize=10',
+        headers: { authorization: `Bearer ${finance.accessToken}` },
+      });
+      expect(p1Res.statusCode).toBe(200);
+      const p1 = p1Res.json<{
+        items: VoucherDTO[];
+        total: number;
+        totalAmountCents: number;
+        page: number;
+        pageSize: number;
+        statusCounts: Record<string, number>;
+      }>();
+      expect(p1.items).toHaveLength(10);
+      expect(p1.total).toBe(25);
+      expect(p1.totalAmountCents).toBe(expectedTotalCents);
+      expect(p1.page).toBe(1);
+      expect(p1.pageSize).toBe(10);
+      expect(p1.statusCounts.pending_finance).toBe(22);
+      expect(p1.statusCounts.draft).toBe(3);
+      expect(p1.items[0]!.items).toBeUndefined();
+
+      // 2. Last page (page=3&pageSize=10 -> 5 items)
+      const p3Res = await app.inject({
+        method: 'GET',
+        url: '/api/vouchers?fromDate=2026-11-15&toDate=2026-11-15&page=3&pageSize=10',
+        headers: { authorization: `Bearer ${finance.accessToken}` },
+      });
+      expect(p3Res.statusCode).toBe(200);
+      const p3 = p3Res.json<{ items: VoucherDTO[]; total: number }>();
+      expect(p3.items).toHaveLength(5);
+      expect(p3.total).toBe(25);
+
+      // 3. Literal LIKE wildcards (% and _) match only the single matching voucher
+      const wildcardRes = await app.inject({
+        method: 'GET',
+        url: '/api/vouchers?fromDate=2026-11-15&toDate=2026-11-15&q=100%25%E6%B5%8B%E8%AF%95_',
+        headers: { authorization: `Bearer ${finance.accessToken}` },
+      });
+      expect(wildcardRes.statusCode).toBe(200);
+      const wildcardBody = wildcardRes.json<{ items: VoucherDTO[]; total: number }>();
+      expect(wildcardBody.total).toBe(1);
+      expect(wildcardBody.items[0]!.title).toBe('特殊100%测试_报销单');
+
+      // 4. Reject pageSize > 100
+      const tooBigRes = await app.inject({
+        method: 'GET',
+        url: '/api/vouchers?page=1&pageSize=101',
+        headers: { authorization: `Bearer ${finance.accessToken}` },
+      });
+      expect(tooBigRes.statusCode).toBe(400);
+
+      // 5. CSV export ignores pagination and outputs all 25 matching rows
+      const csvRes = await app.inject({
+        method: 'GET',
+        url: '/api/ledger/export?fromDate=2026-11-15&toDate=2026-11-15&page=1&pageSize=5',
+        headers: { authorization: `Bearer ${finance.accessToken}` },
+      });
+      expect(csvRes.statusCode).toBe(200);
+      const dataLines = csvRes.body
+        .replace(/^\uFEFF/, '')
+        .trim()
+        .split('\r\n');
+      expect(dataLines).toHaveLength(26); // 1 header + 25 rows
+    } finally {
+      await app.close();
+    }
+  });
 });

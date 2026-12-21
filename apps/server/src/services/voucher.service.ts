@@ -28,7 +28,7 @@ import {
   type VoucherStatus,
   type VoucherType,
 } from '@caiwutong/shared';
-import { and, asc, desc, eq, inArray, like, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, like, lte, or, sql, type SQL } from 'drizzle-orm';
 import type { AppDb } from '../db/index.js';
 import {
   approvalLogs,
@@ -106,7 +106,21 @@ export interface ListVouchersParams {
   fromDate?: string;
   toDate?: string;
   mine?: boolean;
+  page?: number;
+  pageSize?: number;
 }
+
+export interface ListVouchersResult {
+  items: VoucherDTO[];
+  total: number;
+  totalAmountCents: number;
+  page: number;
+  pageSize: number;
+  statusCounts: Record<VoucherStatus, number>;
+}
+
+const DEFAULT_PAGE_SIZE = 20;
+const MAX_PAGE_SIZE = 100;
 
 export class VoucherError extends Error {
   constructor(
@@ -666,60 +680,72 @@ export class VoucherService {
     });
   }
 
-  /**
-   * Lists vouchers scoped by caller role and query filters, together with per-status counts.
-   */
-  list(
+  private buildListWhereConditions(
     params: ListVouchersParams,
     currentUser: UserDTO,
-  ): {
-    items: VoucherDTO[];
-    total: number;
-    statusCounts: Record<VoucherStatus, number>;
-  } {
+  ): { preStatusWhere: SQL | undefined; finalWhere: SQL | undefined } {
     const scopeMine = !canViewAllVouchers(currentUser) || params.mine === true;
-    const rows = this.appDb.db
-      .select()
-      .from(vouchers)
-      .where(scopeMine ? eq(vouchers.applicantId, currentUser.id) : undefined)
-      .orderBy(desc(vouchers.createdAt), desc(vouchers.voucherNo))
-      .all();
+    const preConditions: SQL[] = [];
 
-    const userIds: string[] = [];
-    for (const r of rows) {
-      userIds.push(r.applicantId);
-      if (r.financeReviewerId) userIds.push(r.financeReviewerId);
-      if (r.bossSignerId) userIds.push(r.bossSignerId);
-      if (r.paidById) userIds.push(r.paidById);
+    if (scopeMine) {
+      preConditions.push(eq(vouchers.applicantId, currentUser.id));
     }
-    const userNames = this.getUserNameMap(userIds);
-
+    if (params.type) {
+      preConditions.push(eq(vouchers.type, params.type));
+    }
+    if (params.fromDate) {
+      preConditions.push(gte(vouchers.occurredDate, params.fromDate));
+    }
+    if (params.toDate) {
+      preConditions.push(lte(vouchers.occurredDate, params.toDate));
+    }
     const keyword = params.q?.trim().toLowerCase() || '';
+    if (keyword) {
+      const escaped = keyword.replace(/[\\%_]/g, '\\$&');
+      const pattern = `%${escaped}%`;
+      const keywordCond = or(
+        sql`lower(${vouchers.voucherNo}) like ${pattern} escape '\\'`,
+        sql`lower(${vouchers.title}) like ${pattern} escape '\\'`,
+        sql`lower(${vouchers.department}) like ${pattern} escape '\\'`,
+        sql`lower(${vouchers.formDataJson}) like ${pattern} escape '\\'`,
+        sql`exists (select 1 from ${users} u where u.id = ${vouchers.applicantId} and lower(u.real_name) like ${pattern} escape '\\')`,
+      );
+      if (keywordCond) {
+        preConditions.push(keywordCond);
+      }
+    }
 
-    const preStatusFiltered = rows.filter((row) => {
-      if (params.type && row.type !== params.type) {
-        return false;
+    const preStatusWhere = preConditions.length > 0 ? and(...preConditions) : undefined;
+    const finalConditions = [...preConditions];
+
+    if (params.status) {
+      if (params.status === 'approved') {
+        finalConditions.push(inArray(vouchers.status, ['approved', 'paid']));
+      } else {
+        finalConditions.push(eq(vouchers.status, params.status));
       }
-      if (params.fromDate && row.occurredDate < params.fromDate) {
-        return false;
-      }
-      if (params.toDate && row.occurredDate > params.toDate) {
-        return false;
-      }
-      if (keyword) {
-        const applicantName = (userNames.get(row.applicantId) ?? '').toLowerCase();
-        const matches =
-          row.voucherNo.toLowerCase().includes(keyword) ||
-          row.title.toLowerCase().includes(keyword) ||
-          row.department.toLowerCase().includes(keyword) ||
-          applicantName.includes(keyword) ||
-          row.formDataJson.toLowerCase().includes(keyword);
-        if (!matches) {
-          return false;
-        }
-      }
-      return true;
-    });
+    }
+
+    const finalWhere = finalConditions.length > 0 ? and(...finalConditions) : undefined;
+    return { preStatusWhere, finalWhere };
+  }
+
+  private queryVouchersInternal(
+    params: ListVouchersParams,
+    currentUser: UserDTO,
+    paginate: boolean,
+  ): ListVouchersResult {
+    const { preStatusWhere, finalWhere } = this.buildListWhereConditions(params, currentUser);
+
+    const statusRows = this.appDb.db
+      .select({
+        status: vouchers.status,
+        cnt: sql<number>`count(*)`,
+      })
+      .from(vouchers)
+      .where(preStatusWhere)
+      .groupBy(vouchers.status)
+      .all();
 
     const statusCounts: Record<VoucherStatus, number> = {
       draft: 0,
@@ -731,48 +757,65 @@ export class VoucherService {
       voided: 0,
     };
 
-    for (const row of preStatusFiltered) {
+    for (const row of statusRows) {
       if (ALL_STATUSES.includes(row.status)) {
-        statusCounts[row.status] += 1;
+        statusCounts[row.status] = Number(row.cnt) || 0;
       }
     }
 
-    const finalRows = params.status
-      ? preStatusFiltered.filter((row) =>
-          params.status === 'approved'
-            ? row.status === 'approved' || row.status === 'paid'
-            : row.status === params.status,
-        )
-      : preStatusFiltered;
+    const aggRow = this.appDb.db
+      .select({
+        total: sql<number>`count(*)`,
+        totalAmountCents: sql<number>`coalesce(sum(${vouchers.totalAmountCents}), 0)`,
+      })
+      .from(vouchers)
+      .where(finalWhere)
+      .get();
 
-    const voucherIds = finalRows.map((r) => r.id);
-    const itemsByVoucher = new Map<string, VoucherItemDTO[]>();
-    if (voucherIds.length > 0) {
-      const itemRows = this.appDb.db
-        .select()
-        .from(voucherItems)
-        .where(inArray(voucherItems.voucherId, voucherIds))
-        .orderBy(asc(voucherItems.sortOrder))
-        .all();
+    const total = Number(aggRow?.total) || 0;
+    const totalAmountCents = Number(aggRow?.totalAmountCents) || 0;
 
-      for (const item of itemRows) {
-        const list = itemsByVoucher.get(item.voucherId) ?? [];
-        list.push(this.mapItemRow(item));
-        itemsByVoucher.set(item.voucherId, list);
-      }
+    const rawPageSize = params.pageSize ?? DEFAULT_PAGE_SIZE;
+    const pageSize = Math.min(MAX_PAGE_SIZE, Math.max(1, Math.trunc(rawPageSize)));
+    const page = Math.max(1, Math.trunc(params.page ?? 1));
+
+    const baseQuery = this.appDb.db
+      .select()
+      .from(vouchers)
+      .where(finalWhere)
+      .orderBy(desc(vouchers.createdAt), desc(vouchers.voucherNo));
+
+    const rows = paginate
+      ? baseQuery.limit(pageSize).offset((page - 1) * pageSize).all()
+      : baseQuery.all();
+
+    const userIds: string[] = [];
+    for (const r of rows) {
+      userIds.push(r.applicantId);
+      if (r.financeReviewerId) userIds.push(r.financeReviewerId);
+      if (r.bossSignerId) userIds.push(r.bossSignerId);
+      if (r.paidById) userIds.push(r.paidById);
     }
+    const userNames = this.getUserNameMap(userIds);
 
-    const items = finalRows.map((row) =>
-      this.toVoucherDTO(row, userNames, {
-        items: itemsByVoucher.get(row.id) ?? [],
-      }),
-    );
+    const items = rows.map((row) => this.toVoucherDTO(row, userNames));
 
     return {
       items,
-      total: items.length,
+      total,
+      totalAmountCents,
+      page: paginate ? page : 1,
+      pageSize: paginate ? pageSize : total || pageSize,
       statusCounts,
     };
+  }
+
+  /**
+   * Lists vouchers scoped by caller role and query filters using SQL filtering,
+   * pagination, and aggregated per-status counts (line items omitted for list performance).
+   */
+  list(params: ListVouchersParams, currentUser: UserDTO): ListVouchersResult {
+    return this.queryVouchersInternal(params, currentUser, true);
   }
 
   /**
@@ -1392,7 +1435,7 @@ export class VoucherService {
       throw new VoucherError(403, 'FORBIDDEN', '权限不足，仅财务、老板或管理员可导出台账');
     }
 
-    const { items } = this.list(params, currentUser);
+    const { items } = this.queryVouchersInternal(params, currentUser, false);
     const headers = [
       '单号',
       '类型',

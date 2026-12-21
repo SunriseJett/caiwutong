@@ -1,4 +1,5 @@
 import {
+  MIN_ALLOWED_DATE,
   computeTravelNetPayable,
   formatCentsToYuan,
   type ApprovalAction,
@@ -61,12 +62,75 @@ export interface VoucherFilterParams {
   q?: string;
   fromDate?: string;
   toDate?: string;
+  page?: number;
+  pageSize?: number;
 }
 
 export interface VoucherListResponse {
   items: VoucherDTO[];
   total: number;
+  totalAmountCents?: number;
+  page?: number;
+  pageSize?: number;
   statusCounts: Record<VoucherStatus, number>;
+}
+
+export type DateRangePreset = 'this_month' | 'last_month' | 'last_3_months' | 'this_year';
+
+export const DATE_RANGE_PRESETS: Array<{ key: DateRangePreset; label: string }> = [
+  { key: 'this_month', label: '本月' },
+  { key: 'last_month', label: '上月' },
+  { key: 'last_3_months', label: '近3个月' },
+  { key: 'this_year', label: '今年' },
+];
+
+/**
+ * Computes a clamped `[fromDate, toDate]` pair (`YYYY-MM-DD`) for quick history filters.
+ */
+export function resolveDateRangePreset(
+  preset: DateRangePreset,
+  today: string,
+): { fromDate: string; toDate: string } {
+  const parts = today.split('-');
+  const year = Number(parts[0]);
+  const month = Number(parts[1]); // 1..12
+  if (!Number.isInteger(year) || !Number.isInteger(month) || month < 1 || month > 12) {
+    return { fromDate: today, toDate: today };
+  }
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const clampMin = (d: string) => (d < MIN_ALLOWED_DATE ? MIN_ALLOWED_DATE : d);
+
+  if (preset === 'this_month') {
+    return {
+      fromDate: clampMin(`${year}-${pad(month)}-01`),
+      toDate: today,
+    };
+  }
+  if (preset === 'last_month') {
+    const prevDate = new Date(Date.UTC(year, month - 2, 1));
+    const py = prevDate.getUTCFullYear();
+    const pm = prevDate.getUTCMonth() + 1;
+    const lastDay = new Date(Date.UTC(py, pm, 0)).getUTCDate();
+    const start = clampMin(`${py}-${pad(pm)}-01`);
+    const end = `${py}-${pad(pm)}-${pad(lastDay)}`;
+    return {
+      fromDate: start,
+      toDate: end < start ? start : end > today ? today : end,
+    };
+  }
+  if (preset === 'last_3_months') {
+    const startDate = new Date(Date.UTC(year, month - 3, 1));
+    const sy = startDate.getUTCFullYear();
+    const sm = startDate.getUTCMonth() + 1;
+    return {
+      fromDate: clampMin(`${sy}-${pad(sm)}-01`),
+      toDate: today,
+    };
+  }
+  return {
+    fromDate: clampMin(`${year}-01-01`),
+    toDate: today,
+  };
 }
 
 /**
@@ -80,6 +144,8 @@ export function buildVoucherQueryString(filters: VoucherFilterParams): string {
   if (q) params.set('q', q);
   if (filters.fromDate) params.set('fromDate', filters.fromDate);
   if (filters.toDate) params.set('toDate', filters.toDate);
+  if (filters.page && filters.page > 0) params.set('page', String(filters.page));
+  if (filters.pageSize && filters.pageSize > 0) params.set('pageSize', String(filters.pageSize));
   return params.toString();
 }
 

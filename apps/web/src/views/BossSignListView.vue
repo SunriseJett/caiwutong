@@ -9,27 +9,53 @@ import {
   isNegativeTravelSettlement,
   type VoucherListResponse,
 } from '../lib/voucher-format';
+import PaginationBar from '../components/PaginationBar.vue';
 
 const items = ref<VoucherDTO[]>([]);
+const total = ref(0);
+const page = ref(1);
+const pageSize = ref(20);
+const serverTotalAmountCents = ref<number | null>(null);
 const loading = ref(false);
 const errorMsg = ref('');
 
-const totalPendingCents = computed(() =>
-  items.value.reduce((sum, v) => sum + v.totalAmountCents, 0),
+const totalPendingCents = computed(
+  () => serverTotalAmountCents.value ?? items.value.reduce((sum, v) => sum + v.totalAmountCents, 0),
 );
 
 async function fetchPending(): Promise<void> {
   loading.value = true;
   errorMsg.value = '';
   try {
-    const res = await apiFetch<VoucherListResponse>('/api/vouchers?status=pending_boss');
+    const res = await apiFetch<VoucherListResponse>(
+      `/api/vouchers?status=pending_boss&page=${page.value}&pageSize=${pageSize.value}`,
+    );
+    if (res.total > 0 && res.items.length === 0 && page.value > 1) {
+      page.value = Math.max(1, Math.ceil(res.total / pageSize.value));
+      void fetchPending();
+      return;
+    }
     items.value = res.items;
+    total.value = res.total;
+    serverTotalAmountCents.value =
+      typeof res.totalAmountCents === 'number' ? res.totalAmountCents : null;
   } catch (err) {
     errorMsg.value =
       err instanceof ApiError ? err.message : err instanceof Error ? err.message : '加载待签单据失败';
   } finally {
     loading.value = false;
   }
+}
+
+function handlePageChange(nextPage: number): void {
+  page.value = nextPage;
+  void fetchPending();
+}
+
+function handlePageSizeChange(nextSize: number): void {
+  pageSize.value = nextSize;
+  page.value = 1;
+  void fetchPending();
 }
 
 onMounted(() => {
@@ -44,7 +70,7 @@ onMounted(() => {
         <div class="flex items-center gap-2">
           <h1 class="text-base font-semibold text-slate-900">老板待签批单据</h1>
           <span class="px-2 py-0.5 text-xs font-semibold rounded-sm bg-brand-light text-brand tabular-nums">
-            {{ items.length }} 笔
+            {{ total }} 笔
           </span>
         </div>
         <p class="text-xs text-slate-500">
@@ -145,5 +171,16 @@ onMounted(() => {
         </RouterLink>
       </li>
     </ul>
+
+    <div v-if="total > pageSize" class="bg-white border border-surface-border rounded overflow-hidden">
+      <PaginationBar
+        :total="total"
+        :page="page"
+        :page-size="pageSize"
+        :disabled="loading"
+        @update:page="handlePageChange"
+        @update:page-size="handlePageSizeChange"
+      />
+    </div>
   </div>
 </template>

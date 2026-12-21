@@ -13,16 +13,20 @@ import {
 } from '@caiwutong/shared';
 import { ApiError, apiFetch, apiFetchRaw } from '../lib/api';
 import {
+  DATE_RANGE_PRESETS,
   VOUCHER_STATUS_BADGE_CLASS,
   VOUCHER_STATUS_LABELS,
   VOUCHER_TYPE_LABELS,
+  type DateRangePreset,
   type VoucherListResponse,
   buildVoucherQueryString,
   extractDownloadFilename,
   formatDateTimeShort,
   formatYuan,
+  resolveDateRangePreset,
   triggerBlobDownload,
 } from '../lib/voucher-format';
+import PaginationBar from '../components/PaginationBar.vue';
 import VoucherDrawer from '../components/VoucherDrawer.vue';
 
 const filterStatus = ref<VoucherStatus | ''>('');
@@ -96,6 +100,10 @@ function validateFilterDates(): boolean {
 }
 
 const items = ref<VoucherDTO[]>([]);
+const total = ref(0);
+const page = ref(1);
+const pageSize = ref(20);
+const serverTotalAmountCents = ref<number | null>(null);
 const loading = ref(false);
 const exporting = ref(false);
 const errorMsg = ref('');
@@ -104,8 +112,8 @@ const selectedVoucherId = ref<string | null>(null);
 const drawerOpen = ref(false);
 let fetchSeq = 0;
 
-const totalAmountCents = computed(() =>
-  items.value.reduce((sum, v) => sum + v.totalAmountCents, 0),
+const totalAmountCents = computed(
+  () => serverTotalAmountCents.value ?? items.value.reduce((sum, v) => sum + v.totalAmountCents, 0),
 );
 
 const selectedVoucher = computed(
@@ -117,9 +125,14 @@ function closeDrawerSelection(): void {
   selectedVoucherId.value = null;
 }
 
-async function fetchLedger(options: { preserveDrawer?: boolean } = {}): Promise<void> {
+async function fetchLedger(
+  options: { preserveDrawer?: boolean; resetPage?: boolean } = {},
+): Promise<void> {
   if (!validateFilterDates()) {
     return;
+  }
+  if (options.resetPage) {
+    page.value = 1;
   }
   const seq = ++fetchSeq;
   loading.value = true;
@@ -131,10 +144,20 @@ async function fetchLedger(options: { preserveDrawer?: boolean } = {}): Promise<
       q: filterQuery.value,
       fromDate: fromDate.value,
       toDate: toDate.value,
+      page: page.value,
+      pageSize: pageSize.value,
     });
     const res = await apiFetch<VoucherListResponse>(`/api/vouchers?${qs}`);
     if (seq !== fetchSeq) return;
+    if (res.total > 0 && res.items.length === 0 && page.value > 1) {
+      page.value = Math.max(1, Math.ceil(res.total / pageSize.value));
+      void fetchLedger(options);
+      return;
+    }
     items.value = res.items;
+    total.value = res.total;
+    serverTotalAmountCents.value =
+      typeof res.totalAmountCents === 'number' ? res.totalAmountCents : null;
     if (
       !options.preserveDrawer &&
       selectedVoucherId.value &&
@@ -157,12 +180,32 @@ async function fetchLedger(options: { preserveDrawer?: boolean } = {}): Promise<
   }
 }
 
+function applyDatePreset(preset: DateRangePreset): void {
+  const today = getTodayDateString();
+  todayDate.value = today;
+  const range = resolveDateRangePreset(preset, today);
+  fromDate.value = range.fromDate;
+  toDate.value = range.toDate;
+  void fetchLedger({ resetPage: true });
+}
+
 function resetFilters(): void {
   filterStatus.value = '';
   filterType.value = '';
   filterQuery.value = '';
   fromDate.value = '';
   toDate.value = '';
+  void fetchLedger({ resetPage: true });
+}
+
+function handlePageChange(nextPage: number): void {
+  page.value = nextPage;
+  void fetchLedger();
+}
+
+function handlePageSizeChange(nextSize: number): void {
+  pageSize.value = nextSize;
+  page.value = 1;
   void fetchLedger();
 }
 
@@ -253,7 +296,7 @@ onUnmounted(() => {
       <form
         novalidate
         class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2 items-end"
-        @submit.prevent="fetchLedger()"
+        @submit.prevent="fetchLedger({ resetPage: true })"
       >
         <div class="lg:col-span-2">
           <label for="ledger-status" class="block text-[11px] text-slate-600 mb-1">单据状态</label>
@@ -344,12 +387,27 @@ onUnmounted(() => {
       </form>
 
       <div class="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
-        <span>
-          检索结果：<strong class="text-slate-900 tabular-nums">{{ items.length }}</strong> 笔单据
-        </span>
-        <span>
-          汇总金额：<strong class="text-slate-900 tabular-nums">¥{{ formatYuan(totalAmountCents) }}</strong>
-        </span>
+        <div class="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+          <span>快捷日期：</span>
+          <button
+            v-for="preset in DATE_RANGE_PRESETS"
+            :key="preset.key"
+            type="button"
+            :data-testid="`ledger-date-preset-${preset.key}`"
+            class="px-2 py-0.5 border border-surface-border rounded-sm bg-slate-50 text-slate-700 hover:bg-slate-100 hover:border-slate-300"
+            @click="applyDatePreset(preset.key)"
+          >
+            {{ preset.label }}
+          </button>
+        </div>
+        <div class="flex flex-wrap items-center gap-4">
+          <span>
+            检索结果：<strong class="text-slate-900 tabular-nums">{{ total }}</strong> 笔单据
+          </span>
+          <span>
+            汇总金额：<strong class="text-slate-900 tabular-nums">¥{{ formatYuan(totalAmountCents) }}</strong>
+          </span>
+        </div>
       </div>
     </section>
 
@@ -445,6 +503,14 @@ onUnmounted(() => {
             </tbody>
           </table>
         </div>
+        <PaginationBar
+          :total="total"
+          :page="page"
+          :page-size="pageSize"
+          :disabled="loading"
+          @update:page="handlePageChange"
+          @update:page-size="handlePageSizeChange"
+        />
       </section>
 
       <div v-if="drawerOpen" class="lg:col-span-7 min-w-0">

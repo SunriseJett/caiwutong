@@ -76,6 +76,11 @@ export const vouchers = sqliteTable(
   (table) => [
     uniqueIndex('vouchers_no_unique').on(table.voucherNo),
     index('vouchers_status_idx').on(table.status),
+    index('vouchers_status_created_idx').on(table.status, table.createdAt, table.voucherNo),
+    index('vouchers_applicant_created_idx').on(table.applicantId, table.createdAt),
+    index('vouchers_occurred_date_idx').on(table.occurredDate),
+    index('vouchers_type_idx').on(table.type),
+    index('vouchers_created_idx').on(table.createdAt, table.voucherNo),
   ],
 );
 

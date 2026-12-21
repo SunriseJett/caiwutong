@@ -43,6 +43,7 @@ import {
   formatFileSize,
   type VoucherListResponse,
 } from '../lib/voucher-format';
+import PaginationBar from '../components/PaginationBar.vue';
 
 interface DraftItemRow {
   localId: string;
@@ -176,6 +177,10 @@ const uploadedAttachments = ref<AttachmentDTO[]>([]);
 const queuedAttachments = ref<QueuedAttachment[]>([]);
 const paidLoanVouchers = ref<VoucherDTO[]>([]);
 const myVouchers = ref<VoucherDTO[]>([]);
+const myTotal = ref(0);
+const myPage = ref(1);
+const myPageSize = ref(20);
+const loadingMyVouchers = ref(false);
 
 const loadingInit = ref(false);
 const compressing = ref(false);
@@ -364,8 +369,6 @@ const requiresBankInfo = computed(
   () => paymentMethod.value === 'bank_transfer' || paymentMethod.value === 'online_banking',
 );
 
-const availableCategories = computed(() => DEFAULT_CATEGORIES[activeType.value]);
-
 function clearQueuedAttachments(): void {
   for (const item of queuedAttachments.value) {
     if (item.previewUrl) {
@@ -420,7 +423,9 @@ function handleLoanSelectionChange(): void {
 async function loadPaidLoanVouchers(): Promise<void> {
   const requestUserId = auth.user.value?.id;
   try {
-    const res = await apiFetch<VoucherListResponse>('/api/vouchers?type=payment&status=approved&mine=true');
+    const res = await apiFetch<VoucherListResponse>(
+      '/api/vouchers?type=payment&status=approved&mine=true&page=1&pageSize=100',
+    );
     if (auth.user.value?.id !== requestUserId) return;
     paidLoanVouchers.value = res.items.filter((v) => {
       const pt = v.formData?.['paymentType'];
@@ -433,13 +438,37 @@ async function loadPaidLoanVouchers(): Promise<void> {
 
 async function loadMyVouchers(): Promise<void> {
   const requestUserId = auth.user.value?.id;
+  loadingMyVouchers.value = true;
   try {
-    const res = await apiFetch<VoucherListResponse>('/api/vouchers?mine=true');
+    const res = await apiFetch<VoucherListResponse>(
+      `/api/vouchers?mine=true&page=${myPage.value}&pageSize=${myPageSize.value}`,
+    );
     if (auth.user.value?.id !== requestUserId) return;
+    if (res.total > 0 && res.items.length === 0 && myPage.value > 1) {
+      myPage.value = Math.max(1, Math.ceil(res.total / myPageSize.value));
+      void loadMyVouchers();
+      return;
+    }
     myVouchers.value = res.items;
+    myTotal.value = res.total;
   } catch {
     // Non-blocking lookup
+  } finally {
+    if (auth.user.value?.id === requestUserId) {
+      loadingMyVouchers.value = false;
+    }
   }
+}
+
+function handleMyPageChange(nextPage: number): void {
+  myPage.value = nextPage;
+  void loadMyVouchers();
+}
+
+function handleMyPageSizeChange(nextSize: number): void {
+  myPageSize.value = nextSize;
+  myPage.value = 1;
+  void loadMyVouchers();
 }
 
 function populateFromVoucher(v: VoucherDTO): void {
@@ -1175,6 +1204,8 @@ watch(
     successMsg.value = '';
     paidLoanVouchers.value = [];
     myVouchers.value = [];
+    myTotal.value = 0;
+    myPage.value = 1;
     resetFormState(false);
     if (!isEditPage.value && (auth.hasRole('hr') || auth.hasRole('finance'))) {
       void loadPaidLoanVouchers();
@@ -1722,9 +1753,10 @@ onUnmounted(() => {
               </span>
               <input
                 v-model="row.category"
-                :list="`cat-list-${activeType}`"
+                :data-testid="`item-category-${idx}`"
                 type="text"
                 :maxlength="FIELD_MAX_LENGTH.itemCategory"
+                placeholder="填写类别"
                 class="w-full px-2.5 py-1.5 text-xs border border-surface-border rounded-sm bg-white"
               />
             </label>
@@ -1776,9 +1808,6 @@ onUnmounted(() => {
               </button>
             </div>
           </div>
-          <datalist :id="`cat-list-${activeType}`">
-            <option v-for="cat in availableCategories" :key="cat" :value="cat" />
-          </datalist>
         </div>
       </div>
 
@@ -1943,77 +1972,87 @@ onUnmounted(() => {
     </section>
 
     <!-- My Vouchers List -->
-    <section v-if="!isEditPage" class="bg-white border border-surface-border rounded p-4 space-y-3">
-      <div class="flex items-center justify-between">
-        <h2 class="text-sm font-semibold text-slate-900">我的单据记录</h2>
-        <button
-          type="button"
-          class="px-2.5 py-1 text-xs border border-surface-border rounded-sm text-slate-600 hover:bg-slate-50"
-          @click="loadMyVouchers"
-        >
-          刷新
-        </button>
-      </div>
+    <section v-if="!isEditPage" class="bg-white border border-surface-border rounded overflow-hidden">
+      <div class="p-4 space-y-3">
+        <div class="flex items-center justify-between">
+          <h2 class="text-sm font-semibold text-slate-900">我的单据记录</h2>
+          <button
+            type="button"
+            class="px-2.5 py-1 text-xs border border-surface-border rounded-sm text-slate-600 hover:bg-slate-50"
+            @click="loadMyVouchers"
+          >
+            刷新
+          </button>
+        </div>
 
-      <p v-if="myVouchers.length === 0" class="text-xs text-slate-500 py-4 text-center">
-        暂无个人提单记录
-      </p>
+        <p v-if="myVouchers.length === 0" class="text-xs text-slate-500 py-4 text-center">
+          暂无个人提单记录
+        </p>
 
-      <ul v-else class="divide-y divide-slate-100">
-        <li
-          v-for="v in myVouchers"
-          :key="v.id"
-          class="py-3 flex flex-wrap items-center justify-between gap-3"
-        >
-          <div class="min-w-0 space-y-1">
-            <div class="flex flex-wrap items-center gap-2">
-              <span class="font-mono text-xs font-semibold text-slate-800">{{ v.voucherNo }}</span>
-              <span
-                class="px-1.5 py-0.5 text-[11px] font-medium rounded-sm border"
-                :class="VOUCHER_STATUS_BADGE_CLASS[v.status]"
-              >
-                {{ VOUCHER_STATUS_LABELS[v.status] }}
-              </span>
-              <span class="text-xs text-slate-500">{{ VOUCHER_TYPE_LABELS[v.type] }}</span>
+        <ul v-else class="divide-y divide-slate-100">
+          <li
+            v-for="v in myVouchers"
+            :key="v.id"
+            class="py-3 flex flex-wrap items-center justify-between gap-3"
+          >
+            <div class="min-w-0 space-y-1">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="font-mono text-xs font-semibold text-slate-800">{{ v.voucherNo }}</span>
+                <span
+                  class="px-1.5 py-0.5 text-[11px] font-medium rounded-sm border"
+                  :class="VOUCHER_STATUS_BADGE_CLASS[v.status]"
+                >
+                  {{ VOUCHER_STATUS_LABELS[v.status] }}
+                </span>
+                <span class="text-xs text-slate-500">{{ VOUCHER_TYPE_LABELS[v.type] }}</span>
+              </div>
+              <p class="text-sm font-medium text-slate-900 truncate">{{ v.title }}</p>
+              <p v-if="v.status === 'rejected' && (v.bossRemark || v.financeRemark)" class="text-xs text-red-700">
+                驳回原因：{{ v.bossRemark || v.financeRemark }}
+              </p>
+              <p class="text-[11px] text-slate-500">
+                发生日期 {{ v.occurredDate }} · 更新于 {{ formatDateTimeShort(v.updatedAt) }}
+              </p>
             </div>
-            <p class="text-sm font-medium text-slate-900 truncate">{{ v.title }}</p>
-            <p v-if="v.status === 'rejected' && (v.bossRemark || v.financeRemark)" class="text-xs text-red-700">
-              驳回原因：{{ v.bossRemark || v.financeRemark }}
-            </p>
-            <p class="text-[11px] text-slate-500">
-              发生日期 {{ v.occurredDate }} · 更新于 {{ formatDateTimeShort(v.updatedAt) }}
-            </p>
-          </div>
 
-          <div class="flex items-center gap-2 shrink-0">
-            <span class="text-sm font-bold text-slate-900 tabular-nums mr-2">
-              ¥{{ formatCentsToYuan(v.totalAmountCents) }}
-            </span>
-            <RouterLink
-              v-if="v.status === 'draft' || v.status === 'rejected'"
-              :to="`/vouchers/${v.id}/edit`"
-              :data-testid="`my-voucher-edit-${v.id}`"
-              class="min-h-[44px] md:min-h-0 inline-flex items-center px-3 py-1 text-xs font-medium text-brand border border-brand rounded-sm hover:bg-brand-light"
-            >
-              编辑
-            </RouterLink>
-            <button
-              v-if="v.status === 'draft' || v.status === 'rejected'"
-              type="button"
-              class="min-h-[44px] md:min-h-0 px-3 py-1 text-xs text-red-700 border border-red-200 rounded-sm hover:bg-red-50"
-              @click="handleVoidVoucher(v)"
-            >
-              作废
-            </button>
-            <RouterLink
-              :to="`/vouchers/${v.id}`"
-              class="min-h-[44px] md:min-h-0 inline-flex items-center px-3 py-1 text-xs text-slate-700 border border-surface-border rounded-sm hover:bg-slate-50"
-            >
-              详情
-            </RouterLink>
-          </div>
-        </li>
-      </ul>
+            <div class="flex items-center gap-2 shrink-0">
+              <span class="text-sm font-bold text-slate-900 tabular-nums mr-2">
+                ¥{{ formatCentsToYuan(v.totalAmountCents) }}
+              </span>
+              <RouterLink
+                v-if="v.status === 'draft' || v.status === 'rejected'"
+                :to="`/vouchers/${v.id}/edit`"
+                :data-testid="`my-voucher-edit-${v.id}`"
+                class="min-h-[44px] md:min-h-0 inline-flex items-center px-3 py-1 text-xs font-medium text-brand border border-brand rounded-sm hover:bg-brand-light"
+              >
+                编辑
+              </RouterLink>
+              <button
+                v-if="v.status === 'draft' || v.status === 'rejected'"
+                type="button"
+                class="min-h-[44px] md:min-h-0 px-3 py-1 text-xs text-red-700 border border-red-200 rounded-sm hover:bg-red-50"
+                @click="handleVoidVoucher(v)"
+              >
+                作废
+              </button>
+              <RouterLink
+                :to="`/vouchers/${v.id}`"
+                class="min-h-[44px] md:min-h-0 inline-flex items-center px-3 py-1 text-xs text-slate-700 border border-surface-border rounded-sm hover:bg-slate-50"
+              >
+                详情
+              </RouterLink>
+            </div>
+          </li>
+        </ul>
+      </div>
+      <PaginationBar
+        :total="myTotal"
+        :page="myPage"
+        :page-size="myPageSize"
+        :disabled="loadingMyVouchers"
+        @update:page="handleMyPageChange"
+        @update:page-size="handleMyPageSizeChange"
+      />
     </section>
   </div>
 </template>

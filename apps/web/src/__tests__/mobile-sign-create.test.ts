@@ -1838,4 +1838,44 @@ describe('Task 9: Image compression, SignaturePad, VoucherCreateView, BossSignLi
 
     wrapper.unmount();
   });
+
+  it('VoucherCreateView renders item category as a plain text input without datalist dropdown', async () => {
+    const hrUser = makeUser({ roles: ['hr'] });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === '/api/auth/session') {
+          return jsonResponse({ authenticated: true, user: hrUser, canRefresh: true });
+        }
+        if (url === '/api/settings') return jsonResponse(makeSettings());
+        if (url.startsWith('/api/vouchers?')) {
+          return jsonResponse({ items: [], total: 0, statusCounts: {} });
+        }
+        return jsonResponse({}, 200);
+      }),
+    );
+
+    const auth = useAuthStore();
+    await auth.initAuth();
+
+    const router = createAppRouter(createMemoryHistory());
+    await router.push('/vouchers/new');
+    await router.isReady();
+
+    const wrapper = mount(VoucherCreateView, { global: { plugins: [router] } });
+    await flushPromises();
+
+    await wrapper.get('[data-testid="type-tab-travel"]').trigger('click');
+    const categoryInput = wrapper.get('[data-testid="item-category-0"]');
+    expect(categoryInput.attributes('type')).toBe('text');
+    expect(categoryInput.attributes('list')).toBeUndefined();
+    expect(wrapper.find('datalist').exists()).toBe(false);
+    expect((categoryInput.element as HTMLInputElement).value).toBe('交通费');
+
+    await categoryInput.setValue('城际打车费');
+    expect((categoryInput.element as HTMLInputElement).value).toBe('城际打车费');
+
+    wrapper.unmount();
+  });
 });

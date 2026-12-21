@@ -1234,4 +1234,134 @@ describe('Finance workbench, InvoiceViewer, PrintPreviewModal, VoucherDrawer, an
     expect(latestPreviewUrl).not.toContain('financeReviewedAtDisplay');
     expect(latestPreviewUrl).not.toContain('bossSignedAtDisplay');
   });
+
+  it('FinanceWorkbenchView paginates results, applies quick date presets, resets page on tab change, and scrolls rows into view on arrow keys', async () => {
+    const auth = useAuthStore();
+    auth.user.value = makeFinanceUser();
+    auth.initialized.value = true;
+
+    const requestedUrls: string[] = [];
+    const scrollSpy = vi.fn();
+    const row1 = makeVoucher({ id: 'v-pg-1', voucherNo: 'FY-20261201-001', status: 'pending_finance' });
+    const row2 = makeVoucher({ id: 'v-pg-2', voucherNo: 'FY-20261201-002', status: 'pending_finance' });
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.startsWith('/api/vouchers?')) {
+        requestedUrls.push(url);
+        return jsonResponse({
+          items: [row1, row2],
+          total: 45,
+          totalAmountCents: 99000,
+          page: url.includes('page=2') ? 2 : 1,
+          pageSize: url.includes('pageSize=50') ? 50 : 20,
+          statusCounts: {
+            draft: 0,
+            pending_finance: 45,
+            pending_boss: 2,
+            approved: 10,
+            paid: 0,
+            rejected: 0,
+            voided: 0,
+          },
+        });
+      }
+      if (url === '/api/vouchers/v-pg-1' || url === '/api/vouchers/v-pg-2') {
+        return jsonResponse({ voucher: url.endsWith('v-pg-1') ? row1 : row2 });
+      }
+      return jsonResponse({}, 200);
+    }) as typeof fetch;
+
+    const wrapper = mount(FinanceWorkbenchView);
+    await flushPromises();
+
+    expect(requestedUrls[0]).toContain('page=1');
+    expect(requestedUrls[0]).toContain('pageSize=20');
+    expect(wrapper.get('[data-testid="pagination-bar"]').text()).toContain('共 45 条');
+
+    // Navigate to page 2
+    await wrapper.get('[data-testid="pagination-page-2"]').trigger('click');
+    await flushPromises();
+    expect(requestedUrls[requestedUrls.length - 1]).toContain('page=2');
+
+    // Switching status tab resets back to page 1
+    await wrapper.get('[data-testid="status-tab-pending_boss"]').trigger('click');
+    await flushPromises();
+    expect(requestedUrls[requestedUrls.length - 1]).toContain('page=1');
+    expect(requestedUrls[requestedUrls.length - 1]).toContain('status=pending_boss');
+
+    // Changing page size resets back to page 1
+    await wrapper.get('[data-testid="pagination-size-select"]').setValue('50');
+    await flushPromises();
+    expect(requestedUrls[requestedUrls.length - 1]).toContain('pageSize=50');
+    expect(requestedUrls[requestedUrls.length - 1]).toContain('page=1');
+
+    // Quick date preset fills range and fetches page 1
+    await wrapper.get('[data-testid="wb-date-preset-this_month"]').trigger('click');
+    await flushPromises();
+    expect(requestedUrls[requestedUrls.length - 1]).toContain('fromDate=');
+    expect(requestedUrls[requestedUrls.length - 1]).toContain('toDate=');
+
+    // ArrowDown scrolls highlighted row into view
+    const rowEl = wrapper.get('[data-testid="voucher-row-v-pg-1"]').element as HTMLElement;
+    rowEl.scrollIntoView = scrollSpy;
+    await wrapper.get('.cwt-table-wrapper').trigger('keydown', { key: 'ArrowDown' });
+    await flushPromises();
+    expect(scrollSpy).toHaveBeenCalledWith({ block: 'nearest' });
+
+    wrapper.unmount();
+  });
+
+  it('LedgerView displays full-dataset server total & sum across pages and exports CSV without pagination params', async () => {
+    const auth = useAuthStore();
+    auth.user.value = makeFinanceUser();
+    auth.initialized.value = true;
+
+    const requestedUrls: string[] = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url.startsWith('/api/vouchers?')) {
+        return jsonResponse({
+          items: [makeVoucher({ id: 'v-l-1', totalAmountCents: 10000 })],
+          total: 35,
+          totalAmountCents: 250000,
+          page: 1,
+          pageSize: 20,
+          statusCounts: {
+            draft: 0,
+            pending_finance: 0,
+            pending_boss: 0,
+            approved: 35,
+            paid: 0,
+            rejected: 0,
+            voided: 0,
+          },
+        });
+      }
+      if (url.startsWith('/api/ledger/export')) {
+        return new Response('\uFEFF单号\r\nFY-1\r\n', {
+          status: 200,
+          headers: { 'Content-Type': 'text/csv; charset=utf-8' },
+        });
+      }
+      return jsonResponse({}, 200);
+    }) as typeof fetch;
+
+    const wrapper = mount(LedgerView);
+    await flushPromises();
+
+    expect(wrapper.text()).toContain('35 笔单据');
+    expect(wrapper.text()).toContain('¥2,500.00');
+    expect(wrapper.get('[data-testid="pagination-bar"]').text()).toContain('共 35 条');
+
+    await wrapper.get('[data-testid="export-csv-btn"]').trigger('click');
+    await flushPromises();
+    const exportUrl = requestedUrls.find((u) => u.startsWith('/api/ledger/export'));
+    expect(exportUrl).toBeDefined();
+    expect(exportUrl).not.toContain('page=');
+    expect(exportUrl).not.toContain('pageSize=');
+
+    wrapper.unmount();
+  });
 });

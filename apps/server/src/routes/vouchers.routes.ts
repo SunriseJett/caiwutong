@@ -38,6 +38,19 @@ function createOptionalHistoricalDateSchema(label: string) {
     .optional();
 }
 
+const DEFAULT_LIST_PAGE_SIZE = 20;
+const MAX_LIST_PAGE_SIZE = 100;
+
+function parseOptionalPositiveInt(
+  value: unknown,
+): number | unknown {
+  if (value === '' || value === undefined || value === null) return undefined;
+  if (typeof value === 'string' && /^\d+$/.test(value.trim())) {
+    return Number.parseInt(value.trim(), 10);
+  }
+  return value;
+}
+
 const listQuerySchema = z
   .object({
     status: z.preprocess((v) => (v === '' ? undefined : v), voucherStatusSchema.optional()),
@@ -58,6 +71,11 @@ const listQuerySchema = z
         return v;
       }, z.boolean())
       .optional(),
+    page: z.preprocess(parseOptionalPositiveInt, z.number().int().min(1).max(100_000).optional()),
+    pageSize: z.preprocess(
+      parseOptionalPositiveInt,
+      z.number().int().min(1).max(MAX_LIST_PAGE_SIZE).optional(),
+    ),
   })
   .superRefine((data, ctx) => {
     const rangeErr = validateDateRange(data.fromDate, data.toDate, {
@@ -109,7 +127,14 @@ export async function vouchersRoutes(app: FastifyInstance): Promise<void> {
     }
 
     try {
-      const result = app.voucherService.list(parsed.data, request.currentUser!);
+      const result = app.voucherService.list(
+        {
+          ...parsed.data,
+          page: parsed.data.page ?? 1,
+          pageSize: parsed.data.pageSize ?? DEFAULT_LIST_PAGE_SIZE,
+        },
+        request.currentUser!,
+      );
       return reply.code(200).send(result);
     } catch (err) {
       return handleVoucherError(reply, err);
