@@ -274,7 +274,7 @@ function handleDirectPrint(): void {
     ref="dialogRef"
     closedby="any"
     aria-labelledby="print-preview-dialog-title"
-    class="p-0 m-auto rounded border border-surface-border bg-white text-slate-800 w-[min(96vw,1060px)] h-[min(92dvh,880px)] max-w-none max-h-none backdrop:bg-slate-900/50"
+    class="p-0 m-auto rounded border border-surface-border bg-white text-slate-800 w-[min(96vw,1060px)] h-[min(92dvh,880px)] max-w-none max-h-none overflow-hidden backdrop:bg-slate-900/50"
     @close="handleNativeClose"
   >
     <div class="h-full flex flex-col">

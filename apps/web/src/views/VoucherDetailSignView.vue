@@ -59,6 +59,14 @@ const canBossSign = computed(
   () => auth.hasRole('boss') && voucher.value?.status === 'pending_boss',
 );
 
+const canHrEdit = computed(
+  () =>
+    auth.hasRole('hr') &&
+    voucher.value !== null &&
+    voucher.value.applicantId === auth.user.value?.id &&
+    (voucher.value.status === 'draft' || voucher.value.status === 'rejected'),
+);
+
 const lastSignatureHint = computed(() => {
   if (!lastSignature.value) return '';
   if (!lastSignature.value.signedAt) return lastSignature.value.voucherNo;
@@ -293,20 +301,30 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="max-w-3xl mx-auto space-y-4" :class="canBossSign ? 'pb-36 md:pb-28' : 'pb-8'">
+  <div class="space-y-3" :class="canBossSign ? 'pb-36 md:pb-28' : 'pb-8'">
     <div class="flex flex-wrap items-center justify-between gap-2">
       <RouterLink
         :to="backRoute"
-        class="min-h-[44px] inline-flex items-center px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-surface-border rounded-sm hover:bg-slate-50"
+        class="min-h-[44px] md:min-h-0 inline-flex items-center px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-surface-border rounded-sm hover:bg-slate-50"
       >
         ← 返回列表
       </RouterLink>
-      <span
-        v-if="isFromPush"
-        class="px-2 py-0.5 text-[11px] font-medium rounded-sm bg-emerald-50 text-emerald-700 border border-emerald-200"
-      >
-        推送直达签批
-      </span>
+      <div class="flex items-center gap-2">
+        <span
+          v-if="isFromPush"
+          class="px-2 py-0.5 text-[11px] font-medium rounded-sm bg-emerald-50 text-emerald-700 border border-emerald-200"
+        >
+          推送直达签批
+        </span>
+        <RouterLink
+          v-if="canHrEdit && voucher"
+          :to="`/vouchers/${voucher.id}/edit`"
+          data-testid="detail-edit-voucher-btn"
+          class="min-h-[44px] md:min-h-0 inline-flex items-center px-3.5 py-1.5 text-xs font-semibold text-white bg-brand hover:bg-brand-hover rounded-sm"
+        >
+          {{ voucher.status === 'rejected' ? '去修改并重提' : '编辑草稿' }}
+        </RouterLink>
+      </div>
     </div>
 
     <div
@@ -337,8 +355,10 @@ onUnmounted(() => {
     </div>
 
     <template v-else-if="voucher">
-      <!-- High-contrast summary card -->
-      <section class="bg-white border border-surface-border rounded p-4 sm:p-5 space-y-4">
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+        <div class="lg:col-span-7 space-y-3 min-w-0">
+          <!-- High-contrast summary card -->
+          <section class="bg-white border border-surface-border rounded p-4 space-y-4">
         <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
           <div class="flex flex-wrap items-center gap-2">
             <span class="font-mono text-sm font-bold text-slate-900">{{ voucher.voucherNo }}</span>
@@ -472,7 +492,7 @@ onUnmounted(() => {
       </section>
 
       <!-- Collapsible Line Items -->
-      <details open class="bg-white border border-surface-border rounded p-4 sm:p-5">
+      <details open class="bg-white border border-surface-border rounded p-4">
         <summary class="cursor-pointer text-sm font-semibold text-slate-900 select-none">
           费用明细（{{ voucher.items?.length ?? 0 }} 项）
         </summary>
@@ -497,9 +517,11 @@ onUnmounted(() => {
           </li>
         </ul>
       </details>
+        </div>
 
+        <div class="lg:col-span-5 space-y-3 min-w-0">
       <!-- Attachment Thumbnails -->
-      <section class="bg-white border border-surface-border rounded p-4 sm:p-5 space-y-3">
+      <section class="bg-white border border-surface-border rounded p-4 space-y-3">
         <div class="flex items-center justify-between gap-2">
           <h2 class="text-sm font-semibold text-slate-900">
             发票与凭证附件（{{ voucher.attachments?.length ?? 0 }}）
@@ -507,7 +529,7 @@ onUnmounted(() => {
           <button
             v-if="(voucher.attachments?.length ?? 0) > 0"
             type="button"
-            class="min-h-[44px] px-3 py-1 text-xs font-medium text-brand border border-brand rounded-sm hover:bg-brand-light"
+            class="min-h-[44px] md:min-h-0 px-3 py-1 text-xs font-medium text-brand border border-brand rounded-sm hover:bg-brand-light"
             @click="openInvoiceDialog"
           >
             大图缩放 / 查看 PDF
@@ -526,7 +548,7 @@ onUnmounted(() => {
           未上传附件
         </p>
 
-        <div v-else class="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+        <div v-else class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-2 gap-2.5">
           <button
             v-for="att in voucher.attachments"
             :key="att.id"
@@ -553,7 +575,7 @@ onUnmounted(() => {
       </section>
 
       <!-- Approval Logs -->
-      <details v-if="(voucher.approvalLogs?.length ?? 0) > 0" class="bg-white border border-surface-border rounded p-4 sm:p-5">
+      <details v-if="(voucher.approvalLogs?.length ?? 0) > 0" class="bg-white border border-surface-border rounded p-4">
         <summary class="cursor-pointer text-sm font-semibold text-slate-900 select-none">
           审批流转日志（{{ voucher.approvalLogs?.length ?? 0 }}）
         </summary>
@@ -573,6 +595,8 @@ onUnmounted(() => {
           </li>
         </ul>
       </details>
+        </div>
+      </div>
 
       <!-- Boss Reject Panel -->
       <section
@@ -614,27 +638,36 @@ onUnmounted(() => {
       <!-- Sticky Bottom Boss Action Bar (3-step flow) -->
       <div
         v-if="canBossSign"
-        class="fixed bottom-12 md:bottom-0 inset-x-0 z-20 bg-white/95 backdrop-blur border-t border-surface-border px-4 py-3 safe-bottom-bar"
+        class="fixed bottom-12 md:bottom-0 inset-x-0 z-20 bg-white/95 backdrop-blur border-t border-surface-border px-3 md:px-5 py-3 safe-bottom-bar"
       >
-        <div class="max-w-3xl mx-auto flex items-center gap-3">
-          <button
-            type="button"
-            data-testid="boss-reject-toggle-btn"
-            class="min-h-[44px] px-5 py-2.5 text-sm font-semibold text-red-700 bg-white border border-red-300 rounded-sm hover:bg-red-50"
-            :disabled="submitting"
-            @click="rejectPanelOpen = !rejectPanelOpen"
-          >
-            驳回
-          </button>
-          <button
-            type="button"
-            data-testid="boss-open-sign-btn"
-            class="min-h-[44px] flex-1 px-5 py-2.5 text-sm font-bold text-white bg-brand hover:bg-brand-hover rounded-sm shadow-sm"
-            :disabled="submitting"
-            @click="openSignaturePad"
-          >
-            立即签字
-          </button>
+        <div class="max-w-7xl mx-auto flex items-center justify-between gap-3">
+          <div class="hidden md:flex items-center gap-3 min-w-0 text-xs text-slate-600">
+            <span class="font-mono font-semibold text-slate-800 shrink-0">{{ voucher.voucherNo }}</span>
+            <span class="truncate">{{ voucher.title }}</span>
+            <span class="font-bold text-sm text-brand tabular-nums shrink-0">
+              ¥{{ formatCentsToYuan(voucher.totalAmountCents) }}
+            </span>
+          </div>
+          <div class="flex items-center gap-3 w-full md:w-auto md:shrink-0">
+            <button
+              type="button"
+              data-testid="boss-reject-toggle-btn"
+              class="min-h-[44px] px-5 py-2.5 text-sm font-semibold text-red-700 bg-white border border-red-300 rounded-sm hover:bg-red-50"
+              :disabled="submitting"
+              @click="rejectPanelOpen = !rejectPanelOpen"
+            >
+              驳回
+            </button>
+            <button
+              type="button"
+              data-testid="boss-open-sign-btn"
+              class="min-h-[44px] flex-1 md:flex-none md:min-w-[168px] px-6 py-2.5 text-sm font-bold text-white bg-brand hover:bg-brand-hover rounded-sm shadow-sm"
+              :disabled="submitting"
+              @click="openSignaturePad"
+            >
+              立即签字
+            </button>
+          </div>
         </div>
       </div>
 

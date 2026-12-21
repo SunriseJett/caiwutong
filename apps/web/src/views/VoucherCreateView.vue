@@ -29,6 +29,7 @@ import {
   type AttachmentDTO,
   type VoucherDTO,
   type VoucherItemDTO,
+  type VoucherStatus,
   type VoucherType,
 } from '@caiwutong/shared';
 import { ApiError, apiFetch, isNativeApp } from '../lib/api';
@@ -98,6 +99,23 @@ function createEmptyItem(type: VoucherType): DraftItemRow {
 const activeType = ref<VoucherType>('expense');
 const editingId = ref<string | null>(null);
 const editingVersion = ref<number | null>(null);
+const editingVoucherNo = ref('');
+const editingStatus = ref<VoucherStatus | null>(null);
+const editingRejectReason = ref('');
+
+const routeEditId = computed(() => {
+  if (typeof route.params.id === 'string' && route.params.id.trim()) {
+    return route.params.id.trim();
+  }
+  if (typeof route.query.edit === 'string' && route.query.edit.trim()) {
+    return route.query.edit.trim();
+  }
+  return '';
+});
+
+const isEditPage = computed(
+  () => route.name === 'voucher-edit' || Boolean(routeEditId.value),
+);
 
 const title = ref('');
 const department = ref<string>(DEPARTMENT_OPTIONS[0]);
@@ -390,6 +408,9 @@ function populateFromVoucher(v: VoucherDTO): void {
   try {
     editingId.value = v.id;
     editingVersion.value = v.version;
+    editingVoucherNo.value = v.voucherNo;
+    editingStatus.value = v.status;
+    editingRejectReason.value = (v.bossRemark || v.financeRemark || '').trim();
     activeType.value = v.type;
     title.value = v.title;
     department.value = v.department;
@@ -446,9 +467,17 @@ function populateFromVoucher(v: VoucherDTO): void {
 async function loadVoucherForEdit(id: string): Promise<void> {
   loadingInit.value = true;
   errorMsg.value = '';
+  successMsg.value = '';
   try {
     const res = await apiFetch<{ voucher: VoucherDTO }>(`/api/vouchers/${encodeURIComponent(id)}`);
+    if (res.voucher.status !== 'draft' && res.voucher.status !== 'rejected') {
+      errorMsg.value = '仅草稿或已驳回状态的单据允许编辑';
+      return;
+    }
     populateFromVoucher(res.voucher);
+    if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
   } catch (err) {
     errorMsg.value =
       err instanceof ApiError ? err.message : err instanceof Error ? err.message : '加载单据失败';
@@ -462,6 +491,9 @@ function resetForm(): void {
   try {
     editingId.value = null;
     editingVersion.value = null;
+    editingVoucherNo.value = '';
+    editingStatus.value = null;
+    editingRejectReason.value = '';
     title.value = '';
     department.value = DEPARTMENT_OPTIONS[0];
     occurredDate.value = getTodayDateString();
@@ -487,7 +519,7 @@ function resetForm(): void {
     uploadedAttachments.value = [];
     duplicateWarning.value = false;
     clearQueuedAttachments();
-    if (route.query.edit) {
+    if (route.name === 'voucher-edit' || Boolean(route.query.edit)) {
       void router.replace({ path: '/vouchers/new' });
     }
   } finally {
@@ -930,7 +962,12 @@ async function persistVoucher(submitAfterSave: boolean): Promise<void> {
       duplicateWarning.value = hadDuplicate;
       successMsg.value = `单据 ${saved.voucherNo} 已提交财务审核`;
     } else {
-      successMsg.value = `单据 ${saved.voucherNo} 草稿已保存`;
+      editingVoucherNo.value = saved.voucherNo;
+      editingStatus.value = saved.status;
+      successMsg.value =
+        saved.status === 'rejected'
+          ? `单据 ${saved.voucherNo} 修改已保存（尚未重新提交审批）`
+          : `单据 ${saved.voucherNo} 草稿已保存`;
     }
 
     await loadMyVouchers();
@@ -962,16 +999,22 @@ async function handleVoidVoucher(v: VoucherDTO): Promise<void> {
 }
 
 watch(
-  () => route.query.edit,
-  (editParam) => {
-    if (typeof editParam === 'string' && editParam.trim()) {
-      void loadVoucherForEdit(editParam.trim());
+  routeEditId,
+  (editId) => {
+    if (editId) {
+      void loadVoucherForEdit(editId);
     } else if (editingId.value) {
       resetForm();
     }
   },
   { immediate: true },
 );
+
+watch(isEditPage, (editing) => {
+  if (!editing) {
+    void loadMyVouchers();
+  }
+});
 
 onMounted(() => {
   window.addEventListener('focus', refreshTodayDate);
@@ -994,24 +1037,43 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="space-y-5 max-w-4xl mx-auto">
-    <section class="bg-white border border-surface-border rounded p-4 sm:p-5 space-y-4">
+  <div class="space-y-3">
+    <section
+      class="bg-white border rounded p-4 space-y-4"
+      :class="editingId ? 'border-brand/40' : 'border-surface-border'"
+    >
       <header class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
         <div>
-          <h1 class="text-base sm:text-lg font-semibold text-slate-900">
-            {{ editingId ? '编辑报销 / 付款单据' : '新建报销 / 付款单据' }}
-          </h1>
+          <div class="flex flex-wrap items-center gap-2">
+            <h1 class="text-base font-semibold text-slate-900">
+              {{ editingId ? '编辑报销 / 付款单据' : '新建报销 / 付款单据' }}
+            </h1>
+            <span
+              v-if="editingVoucherNo"
+              class="font-mono text-xs font-semibold text-slate-700 bg-slate-100 px-2 py-0.5 rounded-sm"
+            >
+              {{ editingVoucherNo }}
+            </span>
+            <span
+              v-if="editingStatus"
+              class="px-1.5 py-0.5 text-[11px] font-medium rounded-sm border"
+              :class="VOUCHER_STATUS_BADGE_CLASS[editingStatus]"
+            >
+              {{ VOUCHER_STATUS_LABELS[editingStatus] }}
+            </span>
+          </div>
           <p class="text-xs text-slate-500 mt-0.5">
             支持日常报销、差旅报销及借款/付款三类单据，提交后将自动进入财务初审队列。
           </p>
         </div>
         <button
-          v-if="editingId"
+          v-if="editingId || isEditPage"
           type="button"
-          class="px-3 py-1.5 text-xs border border-surface-border rounded-sm text-slate-700 hover:bg-slate-50"
+          data-testid="cancel-edit-btn"
+          class="min-h-[44px] md:min-h-0 px-3 py-1.5 text-xs font-medium border border-surface-border rounded-sm text-slate-700 bg-white hover:bg-slate-50"
           @click="resetForm"
         >
-          取消编辑 / 新建空白单
+          ← 返回单据列表
         </button>
       </header>
 
@@ -1040,6 +1102,15 @@ onUnmounted(() => {
         </button>
       </div>
 
+      <div
+        v-if="editingId && editingStatus === 'rejected'"
+        role="alert"
+        data-testid="editing-reject-banner"
+        class="px-3 py-2.5 text-xs text-red-800 bg-red-50 border border-red-200 rounded-sm space-y-0.5"
+      >
+        <div class="font-semibold">该单据已被驳回，请修改后重新提交审批</div>
+        <div>驳回原因：{{ editingRejectReason || '未填写具体原因' }}</div>
+      </div>
       <div
         v-if="errorMsg"
         role="alert"
@@ -1338,7 +1409,7 @@ onUnmounted(() => {
             type="button"
             data-testid="add-item-btn"
             :disabled="items.length >= MAX_VOUCHER_ITEMS"
-            class="min-h-[44px] px-3 py-1.5 text-xs font-medium text-brand bg-brand-light hover:bg-sky-100 border border-sky-200 rounded-sm disabled:opacity-50"
+            class="min-h-[44px] md:min-h-0 px-3 py-1.5 text-xs font-medium text-brand bg-brand-light hover:bg-sky-100 border border-sky-200 rounded-sm disabled:opacity-50"
             @click="addItemRow"
           >
             + 添加明细行
@@ -1562,13 +1633,13 @@ onUnmounted(() => {
           :disabled="submitting || compressing"
           @click="persistVoucher(true)"
         >
-          {{ submitting ? '提交中...' : '保存并提交审批' }}
+          {{ submitting ? '提交中...' : editingStatus === 'rejected' ? '保存并重新提交' : '保存并提交审批' }}
         </button>
       </div>
     </section>
 
     <!-- My Vouchers List -->
-    <section class="bg-white border border-surface-border rounded p-4 sm:p-5 space-y-3">
+    <section v-if="!isEditPage" class="bg-white border border-surface-border rounded p-4 space-y-3">
       <div class="flex items-center justify-between">
         <h2 class="text-sm font-semibold text-slate-900">我的单据记录</h2>
         <button
@@ -1614,25 +1685,25 @@ onUnmounted(() => {
             <span class="text-sm font-bold text-slate-900 tabular-nums mr-2">
               ¥{{ formatCentsToYuan(v.totalAmountCents) }}
             </span>
-            <button
+            <RouterLink
               v-if="v.status === 'draft' || v.status === 'rejected'"
-              type="button"
-              class="min-h-[44px] px-3 py-1 text-xs font-medium text-brand border border-brand rounded-sm hover:bg-brand-light"
-              @click="loadVoucherForEdit(v.id)"
+              :to="`/vouchers/${v.id}/edit`"
+              :data-testid="`my-voucher-edit-${v.id}`"
+              class="min-h-[44px] md:min-h-0 inline-flex items-center px-3 py-1 text-xs font-medium text-brand border border-brand rounded-sm hover:bg-brand-light"
             >
               编辑
-            </button>
+            </RouterLink>
             <button
               v-if="v.status === 'draft' || v.status === 'rejected'"
               type="button"
-              class="min-h-[44px] px-3 py-1 text-xs text-red-700 border border-red-200 rounded-sm hover:bg-red-50"
+              class="min-h-[44px] md:min-h-0 px-3 py-1 text-xs text-red-700 border border-red-200 rounded-sm hover:bg-red-50"
               @click="handleVoidVoucher(v)"
             >
               作废
             </button>
             <RouterLink
               :to="`/vouchers/${v.id}`"
-              class="min-h-[44px] inline-flex items-center px-3 py-1 text-xs text-slate-700 border border-surface-border rounded-sm hover:bg-slate-50"
+              class="min-h-[44px] md:min-h-0 inline-flex items-center px-3 py-1 text-xs text-slate-700 border border-surface-border rounded-sm hover:bg-slate-50"
             >
               详情
             </RouterLink>

@@ -64,6 +64,12 @@ export const routes: RouteRecordRaw[] = [
     meta: { title: '待签批单据', roles: ['boss', 'admin'] },
   },
   {
+    path: '/vouchers/:id/edit',
+    name: 'voucher-edit',
+    component: VoucherCreateView,
+    meta: { title: '编辑单据', roles: ['hr'] },
+  },
+  {
     path: '/vouchers/:id',
     name: 'voucher-detail',
     component: VoucherDetailSignView,
@@ -85,6 +91,7 @@ export function createAppRouter(history?: RouterHistory): Router {
   const router = createRouter({
     history: history ?? createWebHistory(),
     routes,
+    scrollBehavior: () => ({ top: 0 }),
   });
 
   router.beforeEach(async (to) => {

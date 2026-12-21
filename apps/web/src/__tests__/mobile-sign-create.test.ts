@@ -904,8 +904,8 @@ describe('Task 9: Image compression, SignaturePad, VoucherCreateView, BossSignLi
     });
 
     // Reset to blank payment voucher
-    const cancelEditBtn = wrapper.findAll('button').find((b) => b.text().includes('取消编辑'));
-    if (cancelEditBtn) {
+    const cancelEditBtn = wrapper.find('[data-testid="cancel-edit-btn"]');
+    if (cancelEditBtn.exists()) {
       await cancelEditBtn.trigger('click');
     }
     await wrapper.get('[data-testid="type-tab-payment"]').trigger('click');
@@ -1372,5 +1372,97 @@ describe('Task 9: Image compression, SignaturePad, VoucherCreateView, BossSignLi
     await flushPromises();
     expect(setWrap.text()).toContain('WW_verify_');
     setWrap.unmount();
+  });
+
+  it('navigates rejected vouchers to dedicated /vouchers/:id/edit page and shows detail edit entry for HR applicant', async () => {
+    const hrUser = makeUser({ id: 'u-hr-edit', username: 'hr', realName: '张敏', roles: ['hr'] });
+    const rejectedVoucher = makeVoucher({
+      id: 'v-rej-1',
+      voucherNo: 'FY-20261219-002',
+      applicantId: hrUser.id,
+      department: '人事部',
+      title: '测试驳回重提',
+      status: 'rejected',
+      version: 3,
+      financeRemark: '发票没上传',
+      totalAmountCents: 38045,
+      items: [
+        {
+          id: 'item-rej-1',
+          category: '办公费',
+          description: '打印纸采购',
+          itemDate: '2026-12-19',
+          quantity: 1,
+          amountCents: 38045,
+        },
+      ],
+    });
+
+    const apiCalls: string[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      apiCalls.push(`${method} ${url}`);
+      if (url === '/api/auth/session') {
+        return jsonResponse({ authenticated: true, user: hrUser, canRefresh: true });
+      }
+      if (url === '/api/settings') return jsonResponse(makeSettings());
+      if (url.startsWith('/api/vouchers?')) {
+        return jsonResponse({ items: [rejectedVoucher], total: 1, statusCounts: { rejected: 1 } });
+      }
+      if (url === '/api/vouchers/v-rej-1' && method === 'GET') {
+        return jsonResponse({ voucher: rejectedVoucher });
+      }
+      if (url === '/api/vouchers/v-rej-1' && method === 'PATCH') {
+        return jsonResponse({ voucher: { ...rejectedVoucher, version: 4 } });
+      }
+      if (url === '/api/vouchers/v-rej-1/submit' && method === 'POST') {
+        return jsonResponse({
+          voucher: { ...rejectedVoucher, status: 'pending_finance', version: 5 },
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const auth = useAuthStore();
+    await auth.initAuth();
+
+    const router = createAppRouter(createMemoryHistory());
+    await router.push('/vouchers/new');
+    await router.isReady();
+
+    // 1. Rejected item in list renders RouterLink to /vouchers/v-rej-1/edit
+    const createWrap = mount(VoucherCreateView, { global: { plugins: [router] } });
+    await flushPromises();
+    const editLink = createWrap.get('[data-testid="my-voucher-edit-v-rej-1"]');
+    expect(editLink.element.tagName).toBe('A');
+    expect(editLink.attributes('href')).toBe('/vouchers/v-rej-1/edit');
+
+    // 2. Navigating to /vouchers/v-rej-1/edit shows reject banner, hides list, and submits PATCH + /submit
+    await router.push('/vouchers/v-rej-1/edit');
+    await flushPromises();
+
+    const rejectBanner = createWrap.get('[data-testid="editing-reject-banner"]');
+    expect(rejectBanner.text()).toContain('发票没上传');
+    expect(createWrap.text()).not.toContain('我的单据记录');
+    expect(createWrap.get('[data-testid="submit-voucher-btn"]').text()).toContain('保存并重新提交');
+
+    await createWrap.get('[data-testid="submit-voucher-btn"]').trigger('click');
+    await flushPromises();
+    expect(apiCalls).toContain('PATCH /api/vouchers/v-rej-1');
+    expect(apiCalls).toContain('POST /api/vouchers/v-rej-1/submit');
+    expect(router.currentRoute.value.path).toBe('/vouchers/new');
+    createWrap.unmount();
+
+    // 3. HR applicant opening detail page sees "去修改并重提" pointing to /vouchers/v-rej-1/edit
+    await router.push('/vouchers/v-rej-1');
+    await flushPromises();
+    const detailWrap = mount(VoucherDetailSignView, { global: { plugins: [router] } });
+    await flushPromises();
+    const detailEditBtn = detailWrap.get('[data-testid="detail-edit-voucher-btn"]');
+    expect(detailEditBtn.text()).toContain('去修改并重提');
+    expect(detailEditBtn.attributes('href')).toBe('/vouchers/v-rej-1/edit');
+    detailWrap.unmount();
   });
 });

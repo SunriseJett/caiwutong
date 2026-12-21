@@ -158,7 +158,7 @@ async function downloadActive(): Promise<void> {
 </script>
 
 <template>
-  <section class="border border-surface-border rounded bg-slate-50 flex flex-col min-h-[340px]">
+  <section class="border border-surface-border rounded bg-slate-50 flex flex-col min-h-[340px] overflow-hidden">
     <header class="px-3 py-2 bg-white border-b border-surface-border flex flex-wrap items-center justify-between gap-2">
       <div class="flex items-center gap-2 min-w-0">
         <h3 class="text-xs font-semibold text-slate-900">{{ title }}</h3>

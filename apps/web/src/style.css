@@ -45,6 +45,32 @@ li {
   min-block-size: var(--target-size);
 }
 
+/* Synchronize native date input vertical height with sibling text/select controls */
+input[type='date'] {
+  box-sizing: border-box;
+  line-height: inherit;
+}
+
+input[type='date'].text-xs {
+  block-size: 1.875rem; /* 30px: 16px line-height + 12px py-1.5 + 2px border */
+}
+
+input[type='date'].text-sm {
+  block-size: 2.375rem; /* 38px: 20px line-height + 16px py-2 + 2px border */
+}
+
+input[type='date']::-webkit-datetime-edit,
+input[type='date']::-webkit-datetime-edit-fields-wrapper {
+  padding-block: 0;
+  line-height: 1;
+}
+
+input[type='date']::-webkit-calendar-picker-indicator {
+  margin: 0;
+  padding: 0;
+  cursor: pointer;
+}
+
 :where(a:any-link, button, input, select, textarea):focus-visible {
   outline: 2px solid var(--brand-primary);
   outline-offset: 2px;
@@ -144,19 +170,135 @@ dialog::backdrop {
     display: none;
   }
 
-  .cwt-table-responsive tbody tr {
-    margin-block-end: 0.75rem;
-    border: 1px solid var(--surface-border);
-    border-radius: 0.25rem;
-    background: #ffffff;
-    padding: 0.25rem 0.5rem;
+  .cwt-table-responsive tbody > tr {
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+    padding: 0.625rem 0.875rem;
   }
 
-  .cwt-table-responsive tbody td[data-label]::before {
-    content: attr(data-label) '：';
+  .cwt-table-responsive tbody > tr:not([hidden]) ~ tr:not([hidden]) {
+    border-top: 1px solid var(--surface-border);
+  }
+
+  .cwt-table-responsive tbody > tr.cwt-table-empty-row,
+  .cwt-table-responsive tbody > tr:has(> td[colspan]) {
+    display: block;
+    padding: 0;
+    border-top: 0;
+  }
+
+  .cwt-table-responsive:not(.cwt-table-voucher) tbody td[data-label] {
+    display: grid;
+    grid-template-columns: 3.75rem minmax(0, 1fr);
+    column-gap: 0.75rem;
+    align-items: baseline;
+    padding: 0.25rem 0;
+    max-width: none;
+    text-align: left;
+  }
+
+  .cwt-table-responsive:not(.cwt-table-voucher) tbody td[data-label]::before {
+    content: attr(data-label);
     color: #64748b;
     font-weight: 500;
-    margin-inline-end: 0.375rem;
+    white-space: nowrap;
+  }
+
+  .cwt-table-responsive:not(.cwt-table-voucher) tbody td[data-label='操作'] > div {
+    justify-content: flex-start;
+  }
+
+  .cwt-table-voucher tbody > tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 0.75rem;
+    row-gap: 0.375rem;
+    align-items: center;
+    padding: 0.75rem 0.875rem;
+  }
+
+  .cwt-table-voucher tbody > tr[data-selected='true'] {
+    box-shadow: inset 3px 0 0 var(--brand-primary);
+  }
+
+  .cwt-table-voucher tbody td[data-label] {
+    display: block;
+    padding: 0;
+    max-width: none;
+    text-align: left;
+  }
+
+  .cwt-table-voucher tbody td[data-label='单据号'] {
+    grid-column: 1;
+    grid-row: 1;
+    font-weight: 600;
+    min-width: 0;
+  }
+
+  .cwt-table-voucher tbody td[data-label='状态'] {
+    grid-column: 2;
+    grid-row: 1;
+    justify-self: end;
+  }
+
+  .cwt-table-voucher tbody td[data-label='事由'] {
+    grid-column: 1;
+    grid-row: 2;
+    min-width: 0;
+  }
+
+  .cwt-table-voucher tbody td[data-label='金额'] {
+    grid-column: 2;
+    grid-row: 2;
+    justify-self: end;
+    align-self: start;
+    font-size: 0.875rem;
+    line-height: 1.25rem;
+    text-align: right;
+  }
+
+  .cwt-table-voucher tbody td[data-label='金额']::before {
+    content: '¥';
+    color: inherit;
+    font-weight: inherit;
+    margin-inline-end: 0.0625rem;
+  }
+
+  .cwt-table-voucher tbody td[data-label='类型'] {
+    grid-column: 1;
+    grid-row: 3;
+    font-size: 0.6875rem;
+    color: #64748b;
+  }
+
+  .cwt-table-voucher tbody td[data-label='申请人'] {
+    grid-column: 2;
+    grid-row: 3;
+    justify-self: end;
+    font-size: 0.6875rem;
+    color: #64748b;
+  }
+
+  .cwt-table-voucher tbody td[data-label='申请人']::before {
+    content: '申请人：';
+    color: #94a3b8;
+    font-weight: 400;
+  }
+
+  .cwt-table-voucher tbody td[data-label='归档时间'] {
+    grid-column: 1 / -1;
+    grid-row: 4;
+    font-size: 0.6875rem;
+    color: #64748b;
+    padding-top: 0.25rem;
+    border-top: 1px dashed #e2e8f0;
+  }
+
+  .cwt-table-voucher tbody td[data-label='归档时间']::before {
+    content: '打款/归档：';
+    color: #94a3b8;
+    font-weight: 400;
   }
 }
 

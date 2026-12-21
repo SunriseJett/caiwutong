@@ -373,7 +373,7 @@ onUnmounted(() => {
   <dialog
     ref="dialogRef"
     aria-labelledby="signature-pad-title"
-    class="cwt-sig-dialog p-0 m-auto rounded border border-surface-border bg-white text-slate-900 w-[calc(100%-1rem)] max-w-4xl h-[90dvh] sm:h-[82dvh] max-h-[680px] backdrop:bg-slate-900/60"
+    class="cwt-sig-dialog p-0 m-auto rounded border border-surface-border bg-white text-slate-900 w-[calc(100%-1rem)] max-w-4xl h-[90dvh] sm:h-[82dvh] max-h-[680px] overflow-hidden backdrop:bg-slate-900/60"
     @close="handleNativeClose"
     @cancel="handleNativeCancel"
   >

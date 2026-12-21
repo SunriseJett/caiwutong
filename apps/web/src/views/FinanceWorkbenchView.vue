@@ -401,7 +401,7 @@ onUnmounted(() => {
           class="cwt-table-wrapper max-h-[calc(100vh-15rem)] focus-visible:outline-brand"
           @keydown="handleTableKeydown"
         >
-          <table class="cwt-table cwt-table-responsive text-xs">
+          <table class="cwt-table cwt-table-responsive cwt-table-voucher text-xs">
             <caption id="workbench-table-caption" class="visually-hidden">
               财务工作台单据列表
             </caption>
@@ -416,12 +416,12 @@ onUnmounted(() => {
               </tr>
             </thead>
             <tbody class="divide-y divide-slate-100">
-              <tr v-if="loading && items.length === 0">
+              <tr v-if="loading && items.length === 0" class="cwt-table-empty-row">
                 <td colspan="6" class="px-4 py-8 text-center text-slate-500">
                   正在加载单据列表...
                 </td>
               </tr>
-              <tr v-else-if="items.length === 0">
+              <tr v-else-if="items.length === 0" class="cwt-table-empty-row">
                 <td colspan="6" class="px-4 py-8 text-center text-slate-500">
                   当前筛选条件下暂无单据
                 </td>
@@ -430,7 +430,7 @@ onUnmounted(() => {
                 v-for="voucher in items"
                 :key="voucher.id"
                 :data-testid="`voucher-row-${voucher.id}`"
-                :data-selected="selectedVoucherId === voucher.id ? 'true' : 'false'"
+                :data-selected="selectedVoucherId === voucher.id && drawerOpen ? 'true' : 'false'"
                 class="cursor-pointer transition-colors"
                 :class="
                   selectedVoucherId === voucher.id && drawerOpen
@@ -455,10 +455,12 @@ onUnmounted(() => {
                   {{ VOUCHER_TYPE_LABELS[voucher.type] }}
                 </td>
                 <td data-label="事由" class="px-2.5 py-2 text-slate-800 max-w-[200px]">
-                  <p class="font-medium truncate">{{ voucher.title }}</p>
-                  <p class="text-[11px] text-slate-500 truncate">
-                    {{ voucher.department }} · <span class="tabular-nums">{{ voucher.occurredDate }}</span>
-                  </p>
+                  <div class="min-w-0">
+                    <p class="font-medium truncate">{{ voucher.title }}</p>
+                    <p class="text-[11px] text-slate-500 truncate">
+                      {{ voucher.department }} · <span class="tabular-nums">{{ voucher.occurredDate }}</span>
+                    </p>
+                  </div>
                 </td>
                 <td data-label="申请人" class="px-2.5 py-2 text-slate-700 whitespace-nowrap">
                   {{ voucher.applicantName || '—' }}

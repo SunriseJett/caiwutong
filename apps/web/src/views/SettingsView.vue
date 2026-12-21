@@ -461,17 +461,17 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="max-w-5xl mx-auto space-y-4">
-    <header class="bg-white border border-surface-border rounded p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
+  <div class="space-y-3">
+    <header class="bg-white border border-surface-border rounded p-4 flex flex-wrap items-center justify-between gap-3">
       <div>
-        <h1 class="text-base sm:text-lg font-semibold text-slate-900">系统设置与账号管理</h1>
+        <h1 class="text-base font-semibold text-slate-900">系统设置与账号管理</h1>
         <p class="text-xs text-slate-500 mt-0.5">
           管理企业账号与多角色授权、打印纸张与防自审策略、企微推送渠道及安卓客户端发布状态。
         </p>
       </div>
       <button
         type="button"
-        class="min-h-[44px] px-3 py-1.5 text-xs border border-surface-border rounded-sm text-slate-700 hover:bg-slate-50"
+        class="min-h-[44px] md:min-h-0 px-3 py-1.5 text-xs font-medium border border-surface-border rounded-sm text-slate-700 hover:bg-slate-50"
         :disabled="loading"
         @click="loadAll"
       >
@@ -666,7 +666,7 @@ onMounted(() => {
         </div>
       </div>
 
-      <div class="cwt-table-wrapper">
+      <div class="cwt-table-wrapper border border-surface-border rounded">
         <table class="cwt-table cwt-table-responsive text-xs">
           <thead class="bg-slate-50 text-slate-600 border-b border-surface-border">
             <tr>
@@ -680,8 +680,10 @@ onMounted(() => {
           <tbody class="divide-y divide-slate-100">
             <tr v-for="u in usersList" :key="u.id">
               <td data-label="姓名" class="py-2.5 px-3">
-                <div class="font-semibold text-slate-900">{{ u.realName }}</div>
-                <div class="font-mono text-[11px] text-slate-500">{{ u.username }}</div>
+                <div class="min-w-0">
+                  <div class="font-semibold text-slate-900">{{ u.realName }}</div>
+                  <div class="font-mono text-[11px] text-slate-500">{{ u.username }}</div>
+                </div>
               </td>
               <td data-label="角色" class="py-2.5 px-3">
                 <div class="flex flex-wrap gap-1">
@@ -695,8 +697,10 @@ onMounted(() => {
                 </div>
               </td>
               <td data-label="联系" class="py-2.5 px-3 text-slate-600">
-                <div>{{ u.wecomUserId || '未绑企微' }}</div>
-                <div class="text-[11px] text-slate-500">{{ u.phone || '—' }}</div>
+                <div class="min-w-0">
+                  <div>{{ u.wecomUserId || '未绑企微' }}</div>
+                  <div class="text-[11px] text-slate-500">{{ u.phone || '—' }}</div>
+                </div>
               </td>
               <td data-label="状态" class="py-2.5 px-3">
                 <span
