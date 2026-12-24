@@ -1432,20 +1432,28 @@ describe('Task 9: Image compression, SignaturePad, VoucherCreateView, BossSignLi
     await router.push('/vouchers/new');
     await router.isReady();
 
-    // 1. Rejected item in list renders RouterLink to /vouchers/v-rej-1/edit
+    // 1. Form view hides records panel; clicking the peer 我的单据记录 tab shows rejected item RouterLink
     const createWrap = mount(VoucherCreateView, { global: { plugins: [router] } });
     await flushPromises();
+    expect(createWrap.find('[data-testid="my-vouchers-panel"]').exists()).toBe(false);
+    expect(createWrap.get('[data-testid="records-tab-count"]').text()).toBe('1');
+    await createWrap.get('[data-testid="type-tab-records"]').trigger('click');
+    await flushPromises();
+    expect(router.currentRoute.value.query.tab).toBe('records');
+    expect(createWrap.find('[data-testid="my-vouchers-panel"]').exists()).toBe(true);
+    expect(createWrap.find('[data-testid="submit-voucher-btn"]').exists()).toBe(false);
     const editLink = createWrap.get('[data-testid="my-voucher-edit-v-rej-1"]');
     expect(editLink.element.tagName).toBe('A');
     expect(editLink.attributes('href')).toBe('/vouchers/v-rej-1/edit');
 
-    // 2. Navigating to /vouchers/v-rej-1/edit shows reject banner, hides list, and submits PATCH + /submit
+    // 2. Navigating to /vouchers/v-rej-1/edit shows reject banner, hides records panel, and disables records tab
     await router.push('/vouchers/v-rej-1/edit');
     await flushPromises();
 
     const rejectBanner = createWrap.get('[data-testid="editing-reject-banner"]');
     expect(rejectBanner.text()).toContain('发票没上传');
-    expect(createWrap.text()).not.toContain('我的单据记录');
+    expect(createWrap.find('[data-testid="my-vouchers-panel"]').exists()).toBe(false);
+    expect((createWrap.get('[data-testid="type-tab-records"]').element as HTMLButtonElement).disabled).toBe(true);
     expect(createWrap.get('[data-testid="submit-voucher-btn"]').text()).toContain('保存并重新提交');
 
     await createWrap.get('[data-testid="submit-voucher-btn"]').trigger('click');
@@ -1466,34 +1474,41 @@ describe('Task 9: Image compression, SignaturePad, VoucherCreateView, BossSignLi
     detailWrap.unmount();
   });
 
-  it('supports corporate_transfer and other tabs on VoucherCreateView with isolated fields and edit hydration', async () => {
+  it('supports corporate_transfer and payroll tabs on VoucherCreateView with isolated fields and edit hydration', async () => {
     const hrUser = makeUser(['hr'], { id: 'u-hr', realName: '张敏' });
     const postedPayloads: Array<Record<string, unknown>> = [];
-    const existingOtherVoucher = makeVoucher({
-      id: 'v-other-edit-1',
-      voucherNo: 'QT-20261221-001',
-      type: 'other',
+    const existingPayrollVoucher = makeVoucher({
+      id: 'v-payroll-edit-1',
+      voucherNo: 'GZ-20261221-001',
+      type: 'payroll',
       status: 'draft',
       applicantId: 'u-hr',
       applicantName: '张敏',
       department: '综合部',
-      title: '园区停车位押金',
-      occurredDate: '2026-12-20',
-      totalAmountCents: 50000,
-      totalAmountUpper: '伍佰元整',
+      title: '2026年11月全员月度工资发放审批',
+      occurredDate: '2026-11-30',
+      totalAmountCents: 25900000,
+      totalAmountUpper: '贰拾伍万玖仟元整',
       formData: {
+        payrollMonth: '2026-11',
+        headcount: 25,
+        paymentMethod: 'online_banking',
+        payDate: '2026-12-20',
+        grossAmountCents: 28500000,
+        socialSecurityCents: 2150000,
+        taxCents: 450000,
+        otherDeductionCents: 0,
         handlerName: '张敏',
-        otherCategory: '押金/保证金',
-        remark: '退租可退',
+        remark: '含11月绩效',
       },
       items: [
         {
-          id: 'item-other-1',
-          category: '押金/保证金',
-          description: '月卡押金',
-          itemDate: '2026-12-20',
-          quantity: 1,
-          amountCents: 50000,
+          id: 'item-payroll-1',
+          category: '月度工资',
+          description: '全员工资实发',
+          itemDate: '2026-11-30',
+          quantity: 25,
+          amountCents: 25900000,
         },
       ],
     });
@@ -1515,7 +1530,7 @@ describe('Task 9: Image compression, SignaturePad, VoucherCreateView, BossSignLi
           {
             voucher: makeVoucher({
               id: `v-new-${postedPayloads.length}`,
-              voucherNo: body['type'] === 'corporate_transfer' ? 'DG-20261221-001' : 'QT-20261221-002',
+              voucherNo: body['type'] === 'corporate_transfer' ? 'DG-20261221-001' : 'GZ-20261221-002',
               type: body['type'] as VoucherDTO['type'],
               status: 'draft',
               title: String(body['title'] ?? ''),
@@ -1525,8 +1540,8 @@ describe('Task 9: Image compression, SignaturePad, VoucherCreateView, BossSignLi
           201,
         );
       }
-      if (url === '/api/vouchers/v-other-edit-1' && method === 'GET') {
-        return jsonResponse({ voucher: existingOtherVoucher });
+      if (url === '/api/vouchers/v-payroll-edit-1' && method === 'GET') {
+        return jsonResponse({ voucher: existingPayrollVoucher });
       }
       return jsonResponse({}, 404);
     });
@@ -1542,10 +1557,11 @@ describe('Task 9: Image compression, SignaturePad, VoucherCreateView, BossSignLi
     const wrapper = mount(VoucherCreateView, { global: { plugins: [router] } });
     await flushPromises();
 
-    // 1. All 5 tabs are rendered
-    for (const t of ['expense', 'travel', 'payment', 'corporate_transfer', 'other']) {
+    // 1. All 5 voucher type tabs + peer 我的单据记录 tab are rendered
+    for (const t of ['expense', 'travel', 'payment', 'corporate_transfer', 'payroll', 'records']) {
       expect(wrapper.find(`[data-testid="type-tab-${t}"]`).exists()).toBe(true);
     }
+    expect(wrapper.get('[data-testid="type-tab-payroll"]').text()).toBe('工资单');
 
     // 2. Corporate transfer tab validates required bank fields and submits normalized bankAccount
     await wrapper.get('[data-testid="type-tab-corporate_transfer"]').trigger('click');
@@ -1581,43 +1597,174 @@ describe('Task 9: Image compression, SignaturePad, VoucherCreateView, BossSignLi
       },
     });
 
-    // 3. Other tab excludes expense/travel/payment/corporate fields and submits type: 'other'
-    // Reset to clean new form first
+    // 3. Payroll tab isolates fields, validates headcount, reconciles live, and submits type: 'payroll'
     await wrapper.get('[data-testid="cancel-edit-btn"]').trigger('click');
     await flushPromises();
-    await wrapper.get('[data-testid="type-tab-other"]').trigger('click');
-    expect(wrapper.find('[data-testid="other-scope-hint"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="my-vouchers-panel"]').exists()).toBe(true);
+    await wrapper.get('[data-testid="type-tab-payroll"]').trigger('click');
+    expect(wrapper.find('[data-testid="my-vouchers-panel"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="payroll-scope-hint"]').exists()).toBe(true);
     expect(wrapper.find('[data-testid="field-actual-claimant"]').exists()).toBe(false);
     expect(wrapper.find('[data-testid="field-actual-traveler"]').exists()).toBe(false);
     expect(wrapper.find('[data-testid="field-payment-type"]').exists()).toBe(false);
     expect(wrapper.find('[data-testid="field-transfer-payee"]').exists()).toBe(false);
 
-    await wrapper.get('[data-testid="field-title"]').setValue('园区门禁押金');
-    await wrapper.get('[data-testid="field-other-category"]').setValue('押金/保证金');
-    await wrapper.get('[data-testid="item-desc-0"]').setValue('门禁卡押金');
-    await wrapper.get('[data-testid="item-amount-0"]').setValue('300.00');
+    await wrapper.get('[data-testid="field-title"]').setValue('2026年11月全员月度工资发放审批');
+    await wrapper.get('[data-testid="field-payroll-year"]').setValue('2026');
+    await wrapper.get('[data-testid="field-payroll-month"]').setValue('11');
+    await wrapper.get('[data-testid="item-desc-0"]').setValue('全员实发工资');
+    await wrapper.get('[data-testid="item-qty-0"]').setValue('25');
+    await wrapper.get('[data-testid="item-amount-0"]').setValue('259000.00');
+
+    // Missing headcount rejected client-side
+    await wrapper.get('[data-testid="save-draft-btn"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.text()).toContain('工资单必须填写发薪人数');
+    expect(postedPayloads).toHaveLength(1);
+
+    await wrapper.get('[data-testid="field-payroll-headcount"]').setValue('25');
+    await wrapper.get('[data-testid="field-payroll-gross"]').setValue('285000.00');
+    await wrapper.get('[data-testid="field-payroll-social"]').setValue('21500.00');
+    await wrapper.get('[data-testid="field-payroll-tax"]').setValue('4500.00');
+    await flushPromises();
+    expect(wrapper.get('[data-testid="payroll-reconcile-hint"]').text()).toContain('勾稽一致');
+
+    await wrapper.get('[data-testid="field-payroll-remark"]').setValue('含11月绩效');
     await wrapper.get('[data-testid="save-draft-btn"]').trigger('click');
     await flushPromises();
 
     expect(postedPayloads).toHaveLength(2);
     expect(postedPayloads[1]).toMatchObject({
-      type: 'other',
+      type: 'payroll',
+      items: [
+        expect.objectContaining({
+          quantity: 25,
+          amountCents: 25900000,
+        }),
+      ],
       formData: {
+        payrollMonth: '2026-11',
+        headcount: 25,
+        paymentMethod: 'bank_transfer',
+        grossAmountCents: 28500000,
+        socialSecurityCents: 2150000,
+        taxCents: 450000,
+        otherDeductionCents: 0,
         handlerName: '张敏',
-        otherCategory: '押金/保证金',
+        remark: '含11月绩效',
       },
     });
 
-    // 4. Editing an existing 'other' voucher hydrates properly
-    await router.push('/vouchers/v-other-edit-1/edit');
+    // 4. Editing an existing 'payroll' voucher hydrates all fields properly
+    await router.push('/vouchers/v-payroll-edit-1/edit');
     await flushPromises();
-    expect((wrapper.get('[data-testid="field-other-category"]').element as HTMLInputElement).value).toBe(
-      '押金/保证金',
-    );
-    expect((wrapper.get('[data-testid="field-other-remark"]').element as HTMLInputElement).value).toBe(
-      '退租可退',
-    );
+    expect((wrapper.get('[data-testid="field-payroll-year"]').element as HTMLSelectElement).value).toBe('2026');
+    expect((wrapper.get('[data-testid="field-payroll-month"]').element as HTMLSelectElement).value).toBe('11');
+    expect((wrapper.get('[data-testid="field-payroll-headcount"]').element as HTMLInputElement).value).toBe('25');
+    expect((wrapper.get('[data-testid="field-payroll-payment-method"]').element as HTMLSelectElement).value).toBe('online_banking');
+    expect((wrapper.get('[data-testid="field-payroll-gross"]').element as HTMLInputElement).value).toBe('285000.00');
+    expect((wrapper.get('[data-testid="field-payroll-social"]').element as HTMLInputElement).value).toBe('21500.00');
+    expect((wrapper.get('[data-testid="field-payroll-tax"]').element as HTMLInputElement).value).toBe('4500.00');
+    expect((wrapper.get('[data-testid="field-payroll-other-deduction"]').element as HTMLInputElement).value).toBe('');
+    expect((wrapper.get('[data-testid="field-payroll-remark"]').element as HTMLInputElement).value).toBe('含11月绩效');
+    expect((wrapper.get('[data-testid="item-qty-0"]').element as HTMLInputElement).value).toBe('25');
     wrapper.unmount();
+  });
+
+  it('renders payroll metadata and breakdown on BossSignListView and VoucherDetailSignView', async () => {
+    const bossUser = makeUser(['boss'], { id: 'u-boss', realName: '王总' });
+    const payrollVoucher = makeVoucher({
+      id: 'v-payroll-boss-1',
+      voucherNo: 'GZ-20261224-001',
+      type: 'payroll',
+      status: 'pending_boss',
+      applicantId: 'u-hr',
+      applicantName: '张敏',
+      department: '综合部',
+      title: '2026年11月全员月度工资发放审批',
+      occurredDate: '2026-11-30',
+      totalAmountCents: 25900000,
+      totalAmountUpper: '贰拾伍万玖仟元整',
+      formData: {
+        payrollMonth: '2026-11',
+        headcount: 25,
+        paymentMethod: 'bank_transfer',
+        payDate: '2026-12-20',
+        grossAmountCents: 28500000,
+        socialSecurityCents: 2150000,
+        taxCents: 450000,
+        otherDeductionCents: 0,
+        handlerName: '张敏',
+        remark: '含11月绩效',
+      },
+      items: [
+        {
+          id: 'item-pb-1',
+          category: '月度工资',
+          description: '全员实发工资',
+          itemDate: '2026-11-30',
+          quantity: 25,
+          amountCents: 25900000,
+        },
+      ],
+    });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === '/api/auth/session') {
+          return jsonResponse({ authenticated: true, user: bossUser, canRefresh: true });
+        }
+        if (url === '/api/settings') return jsonResponse(makeSettings());
+        if (url.startsWith('/api/vouchers?status=pending_boss')) {
+          return jsonResponse({
+            items: [payrollVoucher],
+            total: 1,
+            totalAmountCents: 25900000,
+            statusCounts: {},
+          });
+        }
+        if (url === '/api/vouchers/v-payroll-boss-1') {
+          return jsonResponse({ voucher: payrollVoucher });
+        }
+        if (url === '/api/me/last-signature') {
+          return jsonResponse({ hasSignature: false });
+        }
+        return jsonResponse({}, 404);
+      }),
+    );
+
+    const auth = useAuthStore();
+    await auth.initAuth();
+
+    const router = createAppRouter(createMemoryHistory());
+    await router.push('/boss/pending');
+    await router.isReady();
+
+    const listWrap = mount(BossSignListView, { global: { plugins: [router] } });
+    await flushPromises();
+    const meta = listWrap.get('[data-testid="boss-payroll-meta"]').text();
+    expect(meta).toContain('2026-11');
+    expect(meta).toContain('25 人');
+    expect(meta).toContain('银行代发');
+    expect(meta).toContain('2026-12-20');
+    listWrap.unmount();
+
+    await router.push('/vouchers/v-payroll-boss-1');
+    await flushPromises();
+    const detailWrap = mount(VoucherDetailSignView, { global: { plugins: [router] } });
+    await flushPromises();
+    const breakdown = detailWrap.get('[data-testid="detail-payroll-breakdown"]').text();
+    expect(breakdown).toContain('应发合计');
+    expect(breakdown).toContain('285,000.00');
+    expect(breakdown).toContain('社保公积金代扣');
+    expect(breakdown).toContain('21,500.00');
+    expect(breakdown).toContain('个税代扣');
+    expect(breakdown).toContain('4,500.00');
+    expect(detailWrap.text()).toContain('工资明细表与凭证附件');
+    expect(detailWrap.text()).toContain('薪资发放明细（1 项）');
+    detailWrap.unmount();
   });
 
   it('excludes bank_transfer from payment method dropdown on new payment vouchers while preserving legacy edits', async () => {
@@ -1796,14 +1943,17 @@ describe('Task 9: Image compression, SignaturePad, VoucherCreateView, BossSignLi
     // Initially logged in as finance (李会计)
     expect((wrapper.get('[data-testid="field-department"]').element as HTMLSelectElement).value).toBe('财务部');
     expect((wrapper.get('[data-testid="field-actual-claimant"]').element as HTMLInputElement).value).toBe('李会计');
-    expect(wrapper.text()).toContain('财务自己的报销单');
+    await wrapper.get('[data-testid="type-tab-records"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.get('[data-testid="my-vouchers-panel"]').text()).toContain('财务自己的报销单');
 
+    await wrapper.get('[data-testid="type-tab-expense"]').trigger('click');
     await wrapper.get('[data-testid="field-title"]').setValue('切换前未保存草稿');
     await wrapper.get('[data-testid="type-tab-travel"]').trigger('click');
     expect((wrapper.get('[data-testid="field-actual-traveler"]').element as HTMLInputElement).value).toBe('李会计');
     expect(wrapper.get('[data-testid="field-related-loan"]').text()).toContain('FK-20261220-FIN');
-    await wrapper.get('[data-testid="type-tab-other"]').trigger('click');
-    expect((wrapper.get('[data-testid="field-other-handler"]').element as HTMLInputElement).value).toBe('李会计');
+    await wrapper.get('[data-testid="type-tab-payroll"]').trigger('click');
+    expect((wrapper.get('[data-testid="field-payroll-handler"]').element as HTMLInputElement).value).toBe('李会计');
 
     // Switch demo user from finance -> hr while staying on /vouchers/new
     await auth.loginDemo('hr');
@@ -1811,9 +1961,11 @@ describe('Task 9: Image compression, SignaturePad, VoucherCreateView, BossSignLi
 
     expect((wrapper.get('[data-testid="field-title"]').element as HTMLInputElement).value).toBe('');
     expect((wrapper.get('[data-testid="field-department"]').element as HTMLSelectElement).value).toBe('综合部');
-    expect((wrapper.get('[data-testid="field-other-handler"]').element as HTMLInputElement).value).toBe('张敏');
-    expect(wrapper.text()).toContain('行政自己的报销单');
-    expect(wrapper.text()).not.toContain('财务自己的报销单');
+    expect((wrapper.get('[data-testid="field-payroll-handler"]').element as HTMLInputElement).value).toBe('张敏');
+    await wrapper.get('[data-testid="type-tab-records"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.get('[data-testid="my-vouchers-panel"]').text()).toContain('行政自己的报销单');
+    expect(wrapper.get('[data-testid="my-vouchers-panel"]').text()).not.toContain('财务自己的报销单');
 
     await wrapper.get('[data-testid="type-tab-expense"]').trigger('click');
     expect((wrapper.get('[data-testid="field-actual-claimant"]').element as HTMLInputElement).value).toBe('张敏');
@@ -1877,5 +2029,480 @@ describe('Task 9: Image compression, SignaturePad, VoucherCreateView, BossSignLi
     expect((categoryInput.element as HTMLInputElement).value).toBe('城际打车费');
 
     wrapper.unmount();
+  });
+
+  it('filters personal records tab by status, type, keyword, date range, and quick presets while keeping badge total', async () => {
+    const hrUser = makeUser({ roles: ['hr'], id: 'u-hr', realName: '张敏' });
+    const allItems = [
+      makeVoucher({
+        id: 'v-my-1',
+        voucherNo: 'FY-20261201-001',
+        type: 'expense',
+        status: 'rejected',
+        title: '办公纸张采购',
+        department: '综合部',
+        occurredDate: '2026-12-01',
+      }),
+      makeVoucher({
+        id: 'v-my-2',
+        voucherNo: 'CL-20261215-002',
+        type: 'travel',
+        status: 'approved',
+        title: '上海客户出差',
+        department: '研发部',
+        occurredDate: '2026-12-15',
+      }),
+    ];
+    const requestUrls: string[] = [];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === '/api/auth/session') {
+          return jsonResponse({ authenticated: true, user: hrUser, canRefresh: true });
+        }
+        if (url === '/api/settings') return jsonResponse(makeSettings());
+        if (url.startsWith('/api/vouchers?')) {
+          requestUrls.push(url);
+          const qs = new URL(url, 'http://localhost').searchParams;
+          if (qs.get('status') === 'approved' && qs.get('type') === 'payment') {
+            return jsonResponse({ items: [], total: 0, statusCounts: {} });
+          }
+          const filtered = allItems.filter((item) => {
+            if (qs.get('status') && item.status !== qs.get('status')) return false;
+            if (qs.get('type') && item.type !== qs.get('type')) return false;
+            const q = qs.get('q')?.trim();
+            if (q && !item.title.includes(q) && !item.voucherNo.includes(q)) return false;
+            if (qs.get('fromDate') && item.occurredDate < qs.get('fromDate')!) return false;
+            if (qs.get('toDate') && item.occurredDate > qs.get('toDate')!) return false;
+            return true;
+          });
+          return jsonResponse({ items: filtered, total: filtered.length, statusCounts: {} });
+        }
+        return jsonResponse({}, 200);
+      }),
+    );
+
+    const auth = useAuthStore();
+    await auth.initAuth();
+
+    const router = createAppRouter(createMemoryHistory());
+    await router.push('/vouchers/new?tab=records');
+    await router.isReady();
+
+    const wrapper = mount(VoucherCreateView, { global: { plugins: [router] } });
+    await flushPromises();
+
+    // Initial unfiltered load shows both records and badge = 2
+    expect(wrapper.get('[data-testid="records-tab-count"]').text()).toBe('2');
+    expect(wrapper.get('[data-testid="my-vouchers-panel"]').text()).toContain('办公纸张采购');
+    expect(wrapper.get('[data-testid="my-vouchers-panel"]').text()).toContain('上海客户出差');
+
+    // Apply status + type + keyword filter
+    await wrapper.get('[data-testid="my-filter-status"]').setValue('rejected');
+    await wrapper.get('[data-testid="my-filter-type"]').setValue('expense');
+    await wrapper.get('[data-testid="my-filter-q"]').setValue('纸张');
+    await wrapper.get('[data-testid="my-vouchers-filter-form"]').trigger('submit');
+    await flushPromises();
+
+    const lastFilteredUrl = requestUrls.at(-1) ?? '';
+    expect(lastFilteredUrl).toContain('status=rejected');
+    expect(lastFilteredUrl).toContain('type=expense');
+    expect(lastFilteredUrl).toContain('mine=true');
+    expect(wrapper.get('[data-testid="my-filter-summary"]').text()).toContain('1');
+    expect(wrapper.get('[data-testid="records-tab-count"]').text()).toBe('2');
+    expect(wrapper.get('[data-testid="my-vouchers-panel"]').text()).toContain('办公纸张采购');
+    expect(wrapper.get('[data-testid="my-vouchers-panel"]').text()).not.toContain('上海客户出差');
+
+    // Invalid date range blocks API fetch and shows error alert
+    const countBeforeInvalid = requestUrls.length;
+    await wrapper.get('[data-testid="my-from-date"]').setValue('2026-12-10');
+    await wrapper.get('[data-testid="my-to-date"]').setValue('2026-12-05');
+    await wrapper.get('[data-testid="my-vouchers-filter-form"]').trigger('submit');
+    await flushPromises();
+    expect(requestUrls.length).toBe(countBeforeInvalid);
+    expect(wrapper.get('[role="alert"]').text()).toContain('发生日期起');
+
+    // Reset clears error + filters and restores full list
+    await wrapper.get('[data-testid="my-filter-reset"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.find('[data-testid="my-filter-summary"]').exists()).toBe(false);
+    expect(wrapper.get('[data-testid="my-vouchers-panel"]').text()).toContain('办公纸张采购');
+    expect(wrapper.get('[data-testid="my-vouchers-panel"]').text()).toContain('上海客户出差');
+
+    // Quick date preset triggers fetch with range params
+    await wrapper.get('[data-testid="my-date-preset-this_month"]').trigger('click');
+    await flushPromises();
+    const presetUrl = requestUrls.at(-1) ?? '';
+    expect(presetUrl).toContain('fromDate=');
+    expect(presetUrl).toContain('toDate=');
+
+    // Unmatched keyword shows filtered empty state with reset button
+    await wrapper.get('[data-testid="my-filter-q"]').setValue('不存在的关键词XYZ');
+    await wrapper.get('[data-testid="my-vouchers-filter-form"]').trigger('submit');
+    await flushPromises();
+    expect(wrapper.get('[data-testid="my-vouchers-panel"]').text()).toContain('未找到符合筛选条件的单据');
+    await wrapper.get('[data-testid="my-empty-reset-btn"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.get('[data-testid="my-vouchers-panel"]').text()).toContain('办公纸张采购');
+
+    wrapper.unmount();
+  });
+
+  it('supports withdrawing pending_finance and pending_boss vouchers from records list and detail view, then editing or voiding', async () => {
+    const hrUser = makeUser({ roles: ['hr'], id: 'u-hr', realName: '张敏' });
+    let pendingFin = makeVoucher({
+      id: 'v-wd-fin',
+      voucherNo: 'FY-20261221-011',
+      status: 'pending_finance',
+      applicantId: 'u-hr',
+      title: '待财务审测试单',
+      version: 2,
+    });
+    let pendingBoss = makeVoucher({
+      id: 'v-wd-boss',
+      voucherNo: 'FY-20261221-012',
+      status: 'pending_boss',
+      applicantId: 'u-hr',
+      title: '待老板签测试单',
+      version: 3,
+    });
+    const apiCalls: string[] = [];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = (init?.method ?? 'GET').toUpperCase();
+        apiCalls.push(`${method} ${url}`);
+        if (url === '/api/auth/session') {
+          return jsonResponse({ authenticated: true, user: hrUser, canRefresh: true });
+        }
+        if (url === '/api/settings') return jsonResponse(makeSettings());
+        if (url.startsWith('/api/vouchers?mine=true')) {
+          if (url.includes('status=approved') && url.includes('type=payment')) {
+            return jsonResponse({ items: [], total: 0, statusCounts: {} });
+          }
+          return jsonResponse({ items: [pendingFin, pendingBoss], total: 2, statusCounts: {} });
+        }
+        if (url === '/api/vouchers/v-wd-fin/withdraw' && method === 'POST') {
+          pendingFin = { ...pendingFin, status: 'draft', version: pendingFin.version + 1 };
+          return jsonResponse({ voucher: pendingFin });
+        }
+        if (url === '/api/vouchers/v-wd-boss' && method === 'GET') {
+          return jsonResponse({ voucher: pendingBoss });
+        }
+        if (url === '/api/vouchers/v-wd-boss/withdraw' && method === 'POST') {
+          pendingBoss = { ...pendingBoss, status: 'draft', version: pendingBoss.version + 1 };
+          return jsonResponse({ voucher: pendingBoss });
+        }
+        if (url === '/api/vouchers/v-wd-boss/void' && method === 'POST') {
+          pendingBoss = { ...pendingBoss, status: 'voided', version: pendingBoss.version + 1 };
+          return jsonResponse({ voucher: pendingBoss });
+        }
+        return jsonResponse({}, 200);
+      }),
+    );
+
+    const auth = useAuthStore();
+    await auth.initAuth();
+
+    const router = createAppRouter(createMemoryHistory());
+    await router.push('/vouchers/new?tab=records');
+    await router.isReady();
+
+    // 1. Both pending_finance and pending_boss show 撤回 in 我的单据记录
+    const createWrap = mount(VoucherCreateView, { global: { plugins: [router] } });
+    await flushPromises();
+    expect(createWrap.find('[data-testid="my-voucher-withdraw-v-wd-fin"]').exists()).toBe(true);
+    expect(createWrap.find('[data-testid="my-voucher-withdraw-v-wd-boss"]').exists()).toBe(true);
+
+    // Clicking 撤回 transitions to draft and reveals 编辑 + 作废
+    await createWrap.get('[data-testid="my-voucher-withdraw-v-wd-fin"]').trigger('click');
+    await flushPromises();
+    expect(apiCalls).toContain('POST /api/vouchers/v-wd-fin/withdraw');
+    expect(createWrap.find('[data-testid="my-voucher-withdraw-v-wd-fin"]').exists()).toBe(false);
+    expect(createWrap.find('[data-testid="my-voucher-edit-v-wd-fin"]').exists()).toBe(true);
+    createWrap.unmount();
+
+    // 2. Detail view shows 撤回为草稿 for pending_boss; after withdraw, reveals 编辑草稿 + 作废
+    await router.push('/vouchers/v-wd-boss');
+    await flushPromises();
+    const detailWrap = mount(VoucherDetailSignView, { global: { plugins: [router] } });
+    await flushPromises();
+    expect(detailWrap.find('[data-testid="detail-withdraw-voucher-btn"]').exists()).toBe(true);
+    expect(detailWrap.find('[data-testid="detail-void-voucher-btn"]').exists()).toBe(false);
+
+    await detailWrap.get('[data-testid="detail-withdraw-voucher-btn"]').trigger('click');
+    await flushPromises();
+    expect(apiCalls).toContain('POST /api/vouchers/v-wd-boss/withdraw');
+    expect(detailWrap.find('[data-testid="detail-withdraw-voucher-btn"]').exists()).toBe(false);
+    expect(detailWrap.find('[data-testid="detail-edit-voucher-btn"]').exists()).toBe(true);
+    expect(detailWrap.find('[data-testid="detail-void-voucher-btn"]').exists()).toBe(true);
+
+    await detailWrap.get('[data-testid="detail-void-voucher-btn"]').trigger('click');
+    await flushPromises();
+    expect(apiCalls).toContain('POST /api/vouchers/v-wd-boss/void');
+    expect(detailWrap.text()).toContain('已作废');
+    detailWrap.unmount();
+  });
+
+  it('supports performance_review and salary_adjustment sub-modules under 工资单 with validation, payload, hydration, and boss views', async () => {
+    const hrUser = makeUser({ roles: ['hr'], id: 'u-hr', realName: '张敏' });
+    const bossUser = makeUser({ roles: ['boss'], id: 'u-boss', realName: '王总' });
+    const postedPayloads: Array<Record<string, unknown>> = [];
+
+    const existingPerf = makeVoucher({
+      id: 'v-perf-edit-1',
+      voucherNo: 'JX-20261221-001',
+      type: 'performance_review',
+      status: 'pending_boss',
+      title: '2026年Q4陈明绩效考核',
+      totalAmountCents: 0,
+      totalAmountUpper: '零元整',
+      applicantId: 'u-hr',
+      department: '研发部',
+      formData: {
+        employeeName: '陈明',
+        employeePosition: '高级工程师',
+        cycleType: 'quarterly',
+        reviewPeriod: '2026-Q4',
+        totalScore: 92.4,
+        grade: 'A',
+        performanceCoefficient: 1.15,
+        suggestedBonusCents: 500000,
+        evaluatorName: '李总监',
+        evaluationSummary: '整体优秀',
+        handlerName: '张敏',
+        remark: '季度存档',
+      },
+      items: [
+        {
+          id: 'item-p1',
+          category: '核心业绩',
+          description: '完成年度版本',
+          itemDate: '2026-12-20',
+          quantity: 60,
+          amountCents: 0,
+          extra: { weightPct: 60, score: 95 },
+        },
+        {
+          id: 'item-p2',
+          category: '团队协作',
+          description: '评审配合积极',
+          itemDate: '2026-12-20',
+          quantity: 40,
+          amountCents: 0,
+          extra: { weightPct: 40, score: 88.5 },
+        },
+      ],
+    });
+
+    const existingSalDraft = makeVoucher({
+      id: 'v-sal-edit-1',
+      voucherNo: 'TX-20261221-001',
+      type: 'salary_adjustment',
+      status: 'draft',
+      title: '陈明晋升调薪审批',
+      totalAmountCents: 0,
+      totalAmountUpper: '零元整',
+      applicantId: 'u-hr',
+      department: '研发部',
+      formData: {
+        employeeName: '陈明',
+        employeePosition: '工程师',
+        newPosition: '技术主管',
+        adjustmentType: 'promotion',
+        effectiveMonth: '2027-01',
+        beforeMonthlyCents: 800000,
+        afterMonthlyCents: 1200000,
+        deltaMonthlyCents: 400000,
+        adjustmentRatioPct: 50,
+        adjustmentReason: '连续两季度绩效A',
+        handlerName: '张敏',
+      },
+      items: [
+        {
+          id: 'item-s1',
+          category: '基本工资',
+          description: '晋升调档',
+          itemDate: '2026-12-20',
+          amountCents: 1000000,
+          extra: { beforeCents: 800000, afterCents: 1000000, deltaCents: 200000 },
+        },
+        {
+          id: 'item-s2',
+          category: '管理津贴',
+          description: '新增管理津贴',
+          itemDate: '2026-12-20',
+          amountCents: 200000,
+          extra: { beforeCents: 0, afterCents: 200000, deltaCents: 200000 },
+        },
+      ],
+    });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (url === '/api/auth/session') {
+          return jsonResponse({ authenticated: true, user: hrUser, canRefresh: true });
+        }
+        if (url === '/api/settings') return jsonResponse(makeSettings());
+        if (url === '/api/vouchers' && method === 'POST') {
+          const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+          postedPayloads.push(body);
+          return jsonResponse({
+            voucher: makeVoucher({
+              id: `v-new-${postedPayloads.length}`,
+              voucherNo: body.type === 'performance_review' ? 'JX-20261224-001' : 'TX-20261224-001',
+              type: body.type as VoucherDTO['type'],
+              status: 'draft',
+              totalAmountCents: 0,
+            }),
+          }, 201);
+        }
+        if (url === '/api/vouchers/v-sal-edit-1' && method === 'GET') {
+          return jsonResponse({ voucher: existingSalDraft });
+        }
+        if (url === '/api/vouchers/v-perf-edit-1' && method === 'GET') {
+          return jsonResponse({ voucher: existingPerf });
+        }
+        if (url.startsWith('/api/vouchers?status=pending_boss')) {
+          return jsonResponse({
+            items: [existingPerf, existingSalDraft],
+            total: 2,
+            totalAmountCents: 0,
+            statusCounts: {},
+          });
+        }
+        if (url.startsWith('/api/vouchers?')) {
+          return jsonResponse({ items: [], total: 0, statusCounts: {} });
+        }
+        return jsonResponse({}, 200);
+      }),
+    );
+
+    const auth = useAuthStore();
+    await auth.initAuth();
+
+    const router = createAppRouter(createMemoryHistory());
+    await router.push('/vouchers/new');
+    await router.isReady();
+
+    const wrapper = mount(VoucherCreateView, { global: { plugins: [router] } });
+    await flushPromises();
+
+    // 1. Submodule tabs only appear inside 工资单 family
+    expect(wrapper.find('[data-testid="payroll-submodule-tabs"]').exists()).toBe(false);
+    await wrapper.get('[data-testid="type-tab-payroll"]').trigger('click');
+    expect(wrapper.find('[data-testid="payroll-submodule-tabs"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="payroll-scope-hint"]').exists()).toBe(true);
+
+    // 2. Switch to 绩效考核 sub-tab: top tab stays highlighted
+    await wrapper.get('[data-testid="subtab-performance_review"]').trigger('click');
+    expect(wrapper.get('[data-testid="type-tab-payroll"]').attributes('aria-selected')).toBe('true');
+    expect(wrapper.find('[data-testid="performance-scope-hint"]').exists()).toBe(true);
+
+    // Weight != 100% blocked client-side
+    await wrapper.get('[data-testid="field-title"]').setValue('2026年Q4绩效考核');
+    await wrapper.get('[data-testid="field-perf-employee-name"]').setValue('陈明');
+    await wrapper.get('[data-testid="item-desc-0"]').setValue('核心交付');
+    await wrapper.get('[data-testid="item-weight-0"]').setValue('60');
+    await wrapper.get('[data-testid="item-score-0"]').setValue('95');
+    await wrapper.get('[data-testid="save-draft-btn"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.text()).toContain('权重合计必须为 100%');
+
+    // Add second row: remaining weight 40% auto-filled, total score 92.4
+    await wrapper.get('[data-testid="add-item-btn"]').trigger('click');
+    expect((wrapper.get('[data-testid="item-weight-1"]').element as HTMLInputElement).value).toBe('40');
+    await wrapper.get('[data-testid="item-desc-1"]').setValue('团队协作');
+    await wrapper.get('[data-testid="item-score-1"]').setValue('88.5');
+    expect(wrapper.get('[data-testid="perf-total-score-preview"]').text()).toContain('92.4');
+    await wrapper.get('[data-testid="field-perf-grade"]').setValue('A');
+    expect((wrapper.get('[data-testid="field-perf-coefficient"]').element as HTMLInputElement).value).toBe('1.15');
+    await wrapper.get('[data-testid="field-perf-bonus"]').setValue('5000.00');
+    await wrapper.get('[data-testid="save-draft-btn"]').trigger('click');
+    await flushPromises();
+    expect(postedPayloads[0]).toMatchObject({
+      type: 'performance_review',
+      formData: expect.objectContaining({
+        employeeName: '陈明',
+        grade: 'A',
+        performanceCoefficient: 1.15,
+        suggestedBonusCents: 500000,
+        totalScore: 92.4,
+      }),
+    });
+
+    // 3. Return from draft edit mode, then switch to 薪资调整 sub-tab
+    await wrapper.get('[data-testid="cancel-edit-btn"]').trigger('click');
+    await flushPromises();
+    await wrapper.get('[data-testid="type-tab-payroll"]').trigger('click');
+    await wrapper.get('[data-testid="subtab-salary_adjustment"]').trigger('click');
+    expect(wrapper.find('[data-testid="salary-adjustment-scope-hint"]').exists()).toBe(true);
+    await wrapper.get('[data-testid="field-title"]').setValue('陈明晋升调薪');
+    await wrapper.get('[data-testid="field-sal-employee-name"]').setValue('陈明');
+    await wrapper.get('[data-testid="item-desc-0"]').setValue('晋升调档');
+    await wrapper.get('[data-testid="item-before-0"]').setValue('8000');
+    await wrapper.get('[data-testid="item-after-0"]').setValue('10000');
+    expect(wrapper.get('[data-testid="sal-delta-preview"]').text()).toContain('+¥2,000.00/月');
+    expect(wrapper.get('[data-testid="sal-ratio-preview"]').text()).toContain('+25%');
+
+    // Missing adjustmentReason blocks save
+    await wrapper.get('[data-testid="save-draft-btn"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.text()).toContain('调薪依据与说明');
+
+    await wrapper.get('[data-testid="field-sal-reason"]').setValue('连续两季度A级绩效');
+    await wrapper.get('[data-testid="save-draft-btn"]').trigger('click');
+    await flushPromises();
+    expect(postedPayloads[1]).toMatchObject({
+      type: 'salary_adjustment',
+      formData: expect.objectContaining({
+        employeeName: '陈明',
+        beforeMonthlyCents: 800000,
+        afterMonthlyCents: 1000000,
+        deltaMonthlyCents: 200000,
+        adjustmentRatioPct: 25,
+        adjustmentReason: '连续两季度A级绩效',
+      }),
+    });
+
+    // 4. Editing a salary_adjustment draft hydrates fields and locks sub-tabs
+    await router.push('/vouchers/v-sal-edit-1/edit');
+    await flushPromises();
+    expect((wrapper.get('[data-testid="subtab-payroll"]').element as HTMLButtonElement).disabled).toBe(true);
+    expect((wrapper.get('[data-testid="field-sal-employee-name"]').element as HTMLInputElement).value).toBe('陈明');
+    expect((wrapper.get('[data-testid="field-sal-effective-year"]').element as HTMLSelectElement).value).toBe('2027');
+    expect((wrapper.get('[data-testid="field-sal-effective-month"]').element as HTMLSelectElement).value).toBe('01');
+    expect((wrapper.get('[data-testid="item-before-0"]').element as HTMLInputElement).value).toBe('8000.00');
+    expect((wrapper.get('[data-testid="item-after-1"]').element as HTMLInputElement).value).toBe('2000.00');
+    wrapper.unmount();
+
+    // 5. BossSignListView and VoucherDetailSignView render domain summaries instead of ¥0.00
+    auth.user.value = bossUser;
+    await router.push('/boss/pending');
+    await flushPromises();
+    const listWrap = mount(BossSignListView, { global: { plugins: [router] } });
+    await flushPromises();
+    expect(listWrap.get('[data-testid="boss-perf-meta"]').text()).toContain('2026-Q4');
+    expect(listWrap.get('[data-testid="boss-sal-meta"]').text()).toContain('2027-01');
+    expect(listWrap.text()).toContain('A级 · 92.4分');
+    expect(listWrap.text()).toContain('+¥4,000.00/月');
+    listWrap.unmount();
+
+    await router.push('/vouchers/v-perf-edit-1');
+    await flushPromises();
+    const detailWrap = mount(VoucherDetailSignView, { global: { plugins: [router] } });
+    await flushPromises();
+    expect(detailWrap.get('[data-testid="detail-perf-hero"]').text()).toContain('A级 · 92.4分');
+    expect(detailWrap.text()).toContain('考核指标明细（2 项）');
+    expect(detailWrap.text()).toContain('权重 60%');
+    expect(detailWrap.text()).toContain('95 分');
+    detailWrap.unmount();
   });
 });

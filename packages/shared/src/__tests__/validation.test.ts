@@ -1,16 +1,25 @@
 import { describe, expect, it } from 'vitest';
 import {
   calculateInclusiveDays,
+  computeSalaryAdjustmentRatioPct,
+  computeWeightedPerformanceScore,
   normalizeBankAccount,
   sanitizeBankAccountInput,
   sanitizeChinaMobileInput,
+  sanitizeCoefficientInput,
   sanitizeIntegerInput,
+  sanitizeScoreInput,
   sanitizeTravelDaysInput,
+  suggestPerformanceGrade,
   validateAttachmentFileMeta,
   validateBankAccount,
   validateChinaMobile,
   validateHttpUrl,
   validateOverdueRemindHours,
+  validatePayrollHeadcount,
+  validatePerformanceCoefficient,
+  validatePerformanceScore,
+  validatePerformanceWeight,
   validateTravelDays,
 } from '../constraints.js';
 import {
@@ -19,8 +28,11 @@ import {
   getMaxRepayDateString,
   getTodayDateString,
   isValidCalendarDate,
+  validateEffectiveMonth,
   validateExpectedRepayDate,
   validateHistoricalDate,
+  validatePayrollMonth,
+  validatePayrollPayDate,
   validatePrintTimestampOverride,
 } from '../date.js';
 import {
@@ -433,7 +445,7 @@ describe('validation schemas', () => {
     ).toBe(false);
   });
 
-  it('validates corporate_transfer and other voucher types cleanly without affecting existing types', () => {
+  it('validates corporate_transfer and payroll voucher types cleanly without affecting existing types', () => {
     const baseItem = {
       category: '采购货款',
       description: '服务器采购尾款',
@@ -486,47 +498,110 @@ describe('validation schemas', () => {
       }).success,
     ).toBe(true);
 
-    // Valid other voucher passes
+    // Valid payroll voucher passes
+    const basePayrollItem = {
+      category: '月度工资',
+      description: '研发部及综合部 11 月工资',
+      itemDate: '2026-11-30',
+      quantity: 25,
+      amountCents: 25900000,
+    };
     expect(
       createVoucherSchema.safeParse({
-        type: 'other',
+        type: 'payroll',
         department: '综合部',
-        title: '园区门禁卡押金申请',
-        occurredDate: '2026-12-18',
-        items: [
-          {
-            category: '押金/保证金',
-            description: '新员工门禁卡押金',
-            itemDate: '2026-12-18',
-            amountCents: 30000,
-          },
-        ],
+        title: '2026年11月全员月度工资发放审批',
+        occurredDate: '2026-11-30',
+        items: [basePayrollItem],
         formData: {
+          payrollMonth: '2026-11',
+          headcount: 25,
+          paymentMethod: 'bank_transfer',
+          payDate: '2026-12-18',
+          grossAmountCents: 28500000,
+          socialSecurityCents: 2150000,
+          taxCents: 450000,
+          otherDeductionCents: 0,
           handlerName: '张敏',
-          otherCategory: '押金/保证金',
-          remark: '离职可退',
+          remark: '含11月绩效',
         },
       }).success,
     ).toBe(true);
 
-    // Oversized otherCategory (> 60) rejected
+    // Legacy 'other' type is rejected
     expect(
       createVoucherSchema.safeParse({
         type: 'other',
         department: '综合部',
-        title: '超长事项分类',
+        title: '已废弃类型',
         occurredDate: '2026-12-18',
-        items: [
-          {
-            category: '其他事项',
-            description: '测试',
-            itemDate: '2026-12-18',
-            amountCents: 1000,
-          },
-        ],
-        formData: { otherCategory: '类'.repeat(61) },
+        items: [basePayrollItem],
       }).success,
     ).toBe(false);
+
+    // Missing or out-of-range payrollMonth rejected
+    for (const badMonth of [undefined, '', '2017-12', '2099-01', '2026-13']) {
+      expect(
+        createVoucherSchema.safeParse({
+          type: 'payroll',
+          department: '综合部',
+          title: '计薪月份异常',
+          occurredDate: '2026-11-30',
+          items: [basePayrollItem],
+          formData: { payrollMonth: badMonth, headcount: 10 },
+        }).success,
+      ).toBe(false);
+    }
+
+    // Missing or invalid headcount rejected
+    for (const badHeadcount of [undefined, 0, -1, 10000, 1.5, '10']) {
+      expect(
+        createVoucherSchema.safeParse({
+          type: 'payroll',
+          department: '综合部',
+          title: '发薪人数异常',
+          occurredDate: '2026-11-30',
+          items: [basePayrollItem],
+          formData: { payrollMonth: '2026-11', headcount: badHeadcount },
+        }).success,
+      ).toBe(false);
+    }
+
+    // Negative breakdown cents and invalid payDate rejected
+    expect(
+      createVoucherSchema.safeParse({
+        type: 'payroll',
+        department: '综合部',
+        title: '扣款异常',
+        occurredDate: '2026-11-30',
+        items: [basePayrollItem],
+        formData: { payrollMonth: '2026-11', headcount: 10, taxCents: -100 },
+      }).success,
+    ).toBe(false);
+    for (const badPayDate of ['2017-12-31', '2099-01-01', '2026-02-30']) {
+      expect(
+        createVoucherSchema.safeParse({
+          type: 'payroll',
+          department: '综合部',
+          title: '发薪日异常',
+          occurredDate: '2026-11-30',
+          items: [basePayrollItem],
+          formData: { payrollMonth: '2026-11', headcount: 10, payDate: badPayDate },
+        }).success,
+      ).toBe(false);
+    }
+
+    // Pure helpers with fixed today
+    const fixedToday = '2026-12-24';
+    expect(validatePayrollMonth('2026-12', fixedToday)).toBeNull();
+    expect(validatePayrollMonth('2018-01', fixedToday)).toBeNull();
+    expect(validatePayrollMonth('2017-12', fixedToday)).toContain('2018-01');
+    expect(validatePayrollMonth('2027-01', fixedToday)).toContain('2026-12');
+    expect(validatePayrollPayDate('2027-12-24', fixedToday)).toBeNull();
+    expect(validatePayrollPayDate('2027-12-25', fixedToday)).toContain('2027-12-24');
+    expect(validatePayrollHeadcount('25')).toEqual({ headcount: 25, error: null });
+    expect(validatePayrollHeadcount('0').error).toBeTruthy();
+    expect(validatePayrollHeadcount(10000).error).toBeTruthy();
   });
 
   it('formats and validates print timestamp overrides within 2018-01-01..now', () => {
@@ -559,5 +634,227 @@ describe('validation schemas', () => {
       validatePrintTimestampOverride('2026-12-19 25:00', '财务审核时间', fixedNow, 'Asia/Shanghai')
         .error,
     ).not.toBeNull();
+  });
+
+  it('validates performance_review and salary_adjustment schemas and helpers', () => {
+    // Expenditure types still reject zero amountCents
+    expect(
+      createVoucherSchema.safeParse({
+        type: 'expense',
+        department: '综合部',
+        title: '零金额报销测试',
+        occurredDate: '2026-12-18',
+        items: [
+          {
+            category: '办公费',
+            description: '无效零元',
+            itemDate: '2026-12-18',
+            amountCents: 0,
+          },
+        ],
+      }).success,
+    ).toBe(false);
+    expect(
+      createVoucherSchema.safeParse({
+        type: 'payroll',
+        department: '综合部',
+        title: '零金额工资单',
+        occurredDate: '2026-12-18',
+        items: [
+          {
+            category: '月度工资',
+            description: '无效零元',
+            itemDate: '2026-12-18',
+            amountCents: 0,
+          },
+        ],
+        formData: { payrollMonth: '2026-11', headcount: 10 },
+      }).success,
+    ).toBe(false);
+
+    // Valid performance_review passes
+    const validPerfPayload = {
+      type: 'performance_review',
+      department: '研发部',
+      title: '2026年Q4绩效考核审批',
+      occurredDate: '2026-12-18',
+      items: [
+        {
+          category: '核心业绩',
+          description: '完成年度核心需求交付',
+          itemDate: '2026-12-18',
+          quantity: 60,
+          amountCents: 0,
+          extra: { weightPct: 60, score: 95 },
+        },
+        {
+          category: '团队协作',
+          description: '跨部门评审配合积极',
+          itemDate: '2026-12-18',
+          quantity: 40,
+          amountCents: 0,
+          extra: { weightPct: 40, score: 88.5 },
+        },
+      ],
+      formData: {
+        employeeName: '陈明',
+        employeePosition: '高级后端工程师',
+        cycleType: 'quarterly',
+        reviewPeriod: '2026-Q4',
+        grade: 'A',
+        performanceCoefficient: 1.15,
+        suggestedBonusCents: 500000,
+        evaluatorName: '李总监',
+        evaluationSummary: '整体交付质量优秀',
+        handlerName: '张敏',
+      },
+    };
+    expect(createVoucherSchema.safeParse(validPerfPayload).success).toBe(true);
+
+    // Weight sum != 100% rejected
+    expect(
+      createVoucherSchema.safeParse({
+        ...validPerfPayload,
+        items: [
+          { ...validPerfPayload.items[0]!, extra: { weightPct: 50, score: 95 }, quantity: 50 },
+          { ...validPerfPayload.items[1]!, extra: { weightPct: 40, score: 88.5 }, quantity: 40 },
+        ],
+      }).success,
+    ).toBe(false);
+
+    // Score > 100 rejected
+    expect(
+      createVoucherSchema.safeParse({
+        ...validPerfPayload,
+        items: [
+          { ...validPerfPayload.items[0]!, extra: { weightPct: 60, score: 105 } },
+          validPerfPayload.items[1]!,
+        ],
+      }).success,
+    ).toBe(false);
+
+    // Non-zero amountCents on performance_review rejected
+    expect(
+      createVoucherSchema.safeParse({
+        ...validPerfPayload,
+        items: [
+          { ...validPerfPayload.items[0]!, amountCents: 100 },
+          validPerfPayload.items[1]!,
+        ],
+      }).success,
+    ).toBe(false);
+
+    // Missing employeeName or invalid grade rejected
+    expect(
+      createVoucherSchema.safeParse({
+        ...validPerfPayload,
+        formData: { ...validPerfPayload.formData, employeeName: '  ' },
+      }).success,
+    ).toBe(false);
+    expect(
+      createVoucherSchema.safeParse({
+        ...validPerfPayload,
+        formData: { ...validPerfPayload.formData, grade: 'E' },
+      }).success,
+    ).toBe(false);
+
+    // Valid salary_adjustment passes (including adjustmentReason up to 500 chars)
+    const longReason = '调'.repeat(500);
+    const validSalPayload = {
+      type: 'salary_adjustment',
+      department: '研发部',
+      title: '陈明晋升调薪审批',
+      occurredDate: '2026-12-18',
+      items: [
+        {
+          category: '基本工资',
+          description: '晋升调档',
+          itemDate: '2026-12-18',
+          amountCents: 1000000,
+          extra: { beforeCents: 800000, afterCents: 1000000 },
+        },
+        {
+          category: '管理津贴',
+          description: '新增小组管理津贴',
+          itemDate: '2026-12-18',
+          amountCents: 200000,
+          extra: { beforeCents: 0, afterCents: 200000 },
+        },
+      ],
+      formData: {
+        employeeName: '陈明',
+        employeePosition: '工程师',
+        newPosition: '技术主管',
+        adjustmentType: 'promotion',
+        effectiveMonth: '2027-01',
+        adjustmentReason: longReason,
+        handlerName: '张敏',
+      },
+    };
+    expect(createVoucherSchema.safeParse(validSalPayload).success).toBe(true);
+
+    // Both before and after zero rejected
+    expect(
+      createVoucherSchema.safeParse({
+        ...validSalPayload,
+        items: [
+          {
+            category: '基本工资',
+            description: '无变化',
+            itemDate: '2026-12-18',
+            amountCents: 0,
+            extra: { beforeCents: 0, afterCents: 0 },
+          },
+        ],
+      }).success,
+    ).toBe(false);
+
+    // adjustmentReason > 500 chars rejected
+    expect(
+      createVoucherSchema.safeParse({
+        ...validSalPayload,
+        formData: { ...validSalPayload.formData, adjustmentReason: '调'.repeat(501) },
+      }).success,
+    ).toBe(false);
+
+    // Out-of-range effectiveMonth rejected
+    for (const badMonth of ['', '2017-12', '2099-01', '2027-13']) {
+      expect(
+        createVoucherSchema.safeParse({
+          ...validSalPayload,
+          formData: { ...validSalPayload.formData, effectiveMonth: badMonth },
+        }).success,
+      ).toBe(false);
+    }
+
+    // Pure helpers
+    expect(suggestPerformanceGrade(96)).toBe('S');
+    expect(suggestPerformanceGrade(88)).toBe('A');
+    expect(suggestPerformanceGrade(75)).toBe('B');
+    expect(suggestPerformanceGrade(62)).toBe('C');
+    expect(suggestPerformanceGrade(59.9)).toBe('D');
+    expect(sanitizeScoreInput('９５.５８')).toBe('95.5');
+    expect(validatePerformanceScore(95.5)).toEqual({ score: 95.5, error: null });
+    expect(validatePerformanceScore(101).error).toBeTruthy();
+    expect(validatePerformanceScore(80.25).error).toBeTruthy();
+    expect(validatePerformanceWeight(60)).toEqual({ weight: 60, error: null });
+    expect(validatePerformanceWeight(0).error).toBeTruthy();
+    expect(validatePerformanceWeight(101).error).toBeTruthy();
+    expect(sanitizeCoefficientInput('１.１５９')).toBe('1.15');
+    expect(validatePerformanceCoefficient(1.15)).toEqual({ coefficient: 1.15, error: null });
+    expect(validatePerformanceCoefficient(3.1).error).toBeTruthy();
+    expect(
+      computeWeightedPerformanceScore([
+        { weightPct: 60, score: 95 },
+        { weightPct: 40, score: 88.5 },
+      ]),
+    ).toBe(92.4);
+    expect(computeSalaryAdjustmentRatioPct(800000, 1000000)).toBe(25);
+    expect(computeSalaryAdjustmentRatioPct(0, 500000)).toBeNull();
+    const fixedToday = '2026-12-24';
+    expect(validateEffectiveMonth('2018-01', fixedToday)).toBeNull();
+    expect(validateEffectiveMonth('2027-12', fixedToday)).toBeNull();
+    expect(validateEffectiveMonth('2017-12', fixedToday)).toContain('2018-01');
+    expect(validateEffectiveMonth('2028-01', fixedToday)).toContain('2027-12');
   });
 });

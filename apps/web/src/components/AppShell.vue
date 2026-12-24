@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue';
 import { RouterLink, useRoute, useRouter } from 'vue-router';
 import type { UserRole } from '@caiwutong/shared';
 import { ApiError, isNativeApp } from '../lib/api';
+import { APP_VERSION, APP_VERSION_LABEL, buildVersionTooltip } from '../lib/app-version';
 import { getDefaultRouteForUser, useAuthStore } from '../lib/auth-store';
 import MockPushToast from './MockPushToast.vue';
 
@@ -84,6 +85,14 @@ const showApkNotice = computed(
 );
 
 const showDemoSwitch = computed(() => auth.settings.value?.demoMode === true);
+const footerBrandLabel = computed(() =>
+  companyName.value === '财务通' ? '财务通' : `${companyName.value} · 财务通`,
+);
+const serverVersion = computed(() => auth.apkUpdate.value?.version?.trim() || '');
+const showServerVersionMismatch = computed(
+  () => Boolean(serverVersion.value) && serverVersion.value !== APP_VERSION,
+);
+const versionTooltip = computed(() => buildVersionTooltip(serverVersion.value));
 
 function isCurrentPath(target: string): boolean {
   return route.path === target || route.path.startsWith(`${target}/`);
@@ -251,9 +260,22 @@ onMounted(() => {
       </div>
     </div>
 
-    <main id="main-content" tabindex="-1" class="flex-1 w-full max-w-7xl mx-auto px-3 md:px-5 py-4 pb-20 md:pb-6">
+    <main id="main-content" tabindex="-1" class="flex-1 w-full max-w-7xl mx-auto px-3 md:px-5 pt-4 pb-3">
       <slot />
     </main>
+
+    <footer
+      data-testid="app-version-footer"
+      class="w-full max-w-7xl mx-auto px-3 md:px-5 pt-2.5 pb-20 md:pb-4 border-t border-surface-border/70 text-[11px] text-slate-400 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 print:hidden"
+    >
+      <span class="truncate">{{ footerBrandLabel }}</span>
+      <span class="font-mono tabular-nums" :title="versionTooltip">
+        {{ APP_VERSION_LABEL }}
+        <span v-if="showServerVersionMismatch" class="font-sans">
+          （服务端 v{{ serverVersion }}）
+        </span>
+      </span>
+    </footer>
 
     <nav
       aria-label="移动端快捷导航"

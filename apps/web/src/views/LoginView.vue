@@ -10,6 +10,7 @@ import {
   normalizeBaseUrl,
   setServerBaseUrl,
 } from '../lib/api';
+import { APP_VERSION_LABEL, buildVersionTooltip } from '../lib/app-version';
 import { getDefaultRouteForUser, useAuthStore } from '../lib/auth-store';
 
 const DEMO_ACCOUNTS = [
@@ -36,6 +37,8 @@ const showServerConfig = ref(nativePlatform);
 const serverUrlInput = ref('');
 const serverSavedMsg = ref('');
 const healthDemoMode = ref<boolean | null>(null);
+
+const versionTooltip = buildVersionTooltip();
 
 const showDemoPanel = computed(() => healthDemoMode.value === true);
 
@@ -315,6 +318,13 @@ onMounted(async () => {
           </p>
         </div>
       </section>
+
+      <footer
+        data-testid="login-version-footer"
+        class="pt-1 text-center text-[11px] text-slate-400 font-mono tabular-nums print:hidden"
+      >
+        <span :title="versionTooltip">{{ APP_VERSION_LABEL }}</span>
+      </footer>
     </div>
   </main>
 </template>

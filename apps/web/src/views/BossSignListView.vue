@@ -5,6 +5,11 @@ import { formatCentsToYuan, type VoucherDTO } from '@caiwutong/shared';
 import { ApiError, apiFetch } from '../lib/api';
 import {
   VOUCHER_TYPE_LABELS,
+  formatAdjustmentRatio,
+  formatPayrollPaymentMethod,
+  formatPerformanceCycle,
+  formatSalaryAdjustmentType,
+  formatSignedYuanDelta,
   getTravelNetPayableCents,
   isNegativeTravelSettlement,
   type VoucherListResponse,
@@ -139,11 +144,65 @@ onMounted(() => {
               </div>
 
               <div class="text-right shrink-0">
-                <div class="text-2xl font-extrabold text-brand tabular-nums tracking-tight">
-                  ¥{{ formatCentsToYuan(v.totalAmountCents) }}
-                </div>
-                <div class="text-[11px] text-slate-500">{{ v.totalAmountUpper }}</div>
+                <template v-if="v.type === 'performance_review'">
+                  <div class="text-2xl font-extrabold text-brand tabular-nums tracking-tight">
+                    {{ String(v.formData?.grade || '—') }}级 · {{ v.formData?.totalScore ?? '—' }}分
+                  </div>
+                  <div class="text-[11px] text-slate-500">审批依据 · 不计支出</div>
+                </template>
+                <template v-else-if="v.type === 'salary_adjustment'">
+                  <div class="text-2xl font-extrabold text-brand tabular-nums tracking-tight">
+                    {{ formatSignedYuanDelta(Number(v.formData?.deltaMonthlyCents ?? 0)) }}/月
+                  </div>
+                  <div class="text-[11px] text-slate-500">
+                    调幅 {{ formatAdjustmentRatio(v.formData?.adjustmentRatioPct) }} · 不计支出
+                  </div>
+                </template>
+                <template v-else>
+                  <div class="text-2xl font-extrabold text-brand tabular-nums tracking-tight">
+                    ¥{{ formatCentsToYuan(v.totalAmountCents) }}
+                  </div>
+                  <div class="text-[11px] text-slate-500">{{ v.totalAmountUpper }}</div>
+                </template>
               </div>
+            </div>
+
+            <div
+              v-if="v.type === 'payroll'"
+              data-testid="boss-payroll-meta"
+              class="flex flex-wrap items-center gap-x-3 gap-y-1 px-2.5 py-1.5 text-xs bg-slate-50 border border-surface-border rounded-sm text-slate-700"
+            >
+              <span>计薪月份：<strong class="font-mono text-slate-900">{{ String(v.formData?.payrollMonth || '—') }}</strong></span>
+              <span>发薪人数：<strong class="tabular-nums text-slate-900">{{ v.formData?.headcount ? `${v.formData.headcount} 人` : '—' }}</strong></span>
+              <span>发放方式：<strong class="text-slate-900">{{ formatPayrollPaymentMethod(v.formData?.paymentMethod) }}</strong></span>
+              <span v-if="String(v.formData?.payDate ?? '').trim()">
+                计划发薪：<strong class="font-mono text-slate-900">{{ String(v.formData?.payDate).trim() }}</strong>
+              </span>
+            </div>
+
+            <div
+              v-else-if="v.type === 'performance_review'"
+              data-testid="boss-perf-meta"
+              class="flex flex-wrap items-center gap-x-3 gap-y-1 px-2.5 py-1.5 text-xs bg-slate-50 border border-surface-border rounded-sm text-slate-700"
+            >
+              <span>被考核人：<strong class="text-slate-900">{{ String(v.formData?.employeeName || '—') }}</strong></span>
+              <span>周期：<strong class="text-slate-900">{{ formatPerformanceCycle(v.formData?.cycleType) }}</strong></span>
+              <span>期间：<strong class="font-mono text-slate-900">{{ String(v.formData?.reviewPeriod || '—') }}</strong></span>
+              <span>系数：<strong class="tabular-nums text-slate-900">{{ v.formData?.performanceCoefficient ?? '—' }}</strong></span>
+            </div>
+
+            <div
+              v-else-if="v.type === 'salary_adjustment'"
+              data-testid="boss-sal-meta"
+              class="flex flex-wrap items-center gap-x-3 gap-y-1 px-2.5 py-1.5 text-xs bg-slate-50 border border-surface-border rounded-sm text-slate-700"
+            >
+              <span>员工：<strong class="text-slate-900">{{ String(v.formData?.employeeName || '—') }}</strong></span>
+              <span>类型：<strong class="text-slate-900">{{ formatSalaryAdjustmentType(v.formData?.adjustmentType) }}</strong></span>
+              <span>生效：<strong class="font-mono text-slate-900">{{ String(v.formData?.effectiveMonth || '—') }}</strong></span>
+              <span class="tabular-nums">
+                ¥{{ formatCentsToYuan(Number(v.formData?.beforeMonthlyCents ?? 0)) }} →
+                <strong class="text-slate-900">¥{{ formatCentsToYuan(Number(v.formData?.afterMonthlyCents ?? 0)) }}</strong>
+              </span>
             </div>
 
             <div

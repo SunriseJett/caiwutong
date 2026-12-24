@@ -1,5 +1,11 @@
 import crypto from 'node:crypto';
-import type { ApprovalAction, NotificationChannel, UserRole, VoucherStatus } from '@caiwutong/shared';
+import type {
+  ApprovalAction,
+  NotificationChannel,
+  UserRole,
+  VoucherStatus,
+  VoucherType,
+} from '@caiwutong/shared';
 import { eq, inArray } from 'drizzle-orm';
 import type { AppConfig } from '../../config.js';
 import type { AppDb } from '../../db/index.js';
@@ -21,6 +27,8 @@ function buildEventTitle(event: ApprovalAction, voucherNo: string): string {
   switch (event) {
     case 'submit':
       return `待财务审核：${voucherNo}`;
+    case 'withdraw':
+      return `单据已被申请人撤回：${voucherNo}`;
     case 'finance_approve':
       return `待老板签批：${voucherNo}`;
     case 'finance_reject':
@@ -40,18 +48,51 @@ function buildEventTitle(event: ApprovalAction, voucherNo: string): string {
   }
 }
 
+function parseFormDataSafe(raw: string | null | undefined): Record<string, unknown> {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
 function buildEventDescription(params: {
+  type: VoucherType;
+  formData: Record<string, unknown>;
   title: string;
   totalAmountCents: number;
   applicantName: string;
   operatorName: string;
   comment?: string | null;
 }): string {
-  const parts = [
-    `事由：${params.title}`,
-    `金额：${formatYuan(params.totalAmountCents)}`,
-    `申请人：${params.applicantName || '未知'}`,
-  ];
+  const parts = [`事由：${params.title}`];
+  if (params.type === 'performance_review') {
+    const emp = String(params.formData['employeeName'] ?? '').trim() || '—';
+    const period = String(params.formData['reviewPeriod'] ?? '').trim() || '—';
+    const grade = String(params.formData['grade'] ?? '').trim() || '—';
+    parts.push(`考核对象：${emp}（${period} · 等级 ${grade} · 不计支出）`);
+  } else if (params.type === 'salary_adjustment') {
+    const emp = String(params.formData['employeeName'] ?? '').trim() || '—';
+    const beforeCents =
+      typeof params.formData['beforeMonthlyCents'] === 'number'
+        ? params.formData['beforeMonthlyCents']
+        : 0;
+    const afterCents =
+      typeof params.formData['afterMonthlyCents'] === 'number'
+        ? params.formData['afterMonthlyCents']
+        : 0;
+    const effMonth = String(params.formData['effectiveMonth'] ?? '').trim() || '—';
+    parts.push(
+      `调薪员工：${emp}（${formatYuan(beforeCents)} → ${formatYuan(afterCents)} · 生效 ${effMonth} · 不计支出）`,
+    );
+  } else {
+    parts.push(`金额：${formatYuan(params.totalAmountCents)}`);
+  }
+  parts.push(`申请人：${params.applicantName || '未知'}`);
   if (params.operatorName) {
     parts.push(`操作人：${params.operatorName}`);
   }
@@ -150,6 +191,22 @@ export class NotifyQueue {
     switch (event.event) {
       case 'submit':
         return usersWithRole('finance');
+      case 'withdraw': {
+        const merged = new Map<string, NotifyTargetUser>();
+        if (event.fromStatus === 'pending_finance') {
+          for (const u of usersWithRole('finance')) {
+            if (u.id !== event.operatorId) merged.set(u.id, u);
+          }
+        } else if (event.fromStatus === 'pending_boss') {
+          for (const u of usersWithRole('boss')) {
+            if (u.id !== event.operatorId) merged.set(u.id, u);
+          }
+          for (const u of usersWithRole('finance')) {
+            if (u.id !== event.operatorId) merged.set(u.id, u);
+          }
+        }
+        return Array.from(merged.values());
+      }
       case 'finance_approve':
         return usersWithRole('boss');
       case 'finance_reject':
@@ -261,6 +318,8 @@ export class NotifyQueue {
         .select({
           id: vouchers.id,
           voucherNo: vouchers.voucherNo,
+          type: vouchers.type,
+          formDataJson: vouchers.formDataJson,
           title: vouchers.title,
           totalAmountCents: vouchers.totalAmountCents,
           applicantId: vouchers.applicantId,
@@ -302,6 +361,8 @@ export class NotifyQueue {
         toStatus: event.toStatus,
         title: buildEventTitle(event.event, voucher.voucherNo),
         description: buildEventDescription({
+          type: voucher.type,
+          formData: parseFormDataSafe(voucher.formDataJson),
           title: voucher.title,
           totalAmountCents: voucher.totalAmountCents,
           applicantName: userNameMap.get(voucher.applicantId) ?? '',

@@ -731,7 +731,7 @@ describe('1:1 mm Print Engine, Security, ChromiumPool & pdf-lib Attachment Merge
     }
   }, 30000);
 
-  it('renders corporate_transfer and other templates with XSS escaping and >=5 detail rows', async () => {
+  it('renders corporate_transfer and payroll templates with XSS escaping and >=5 detail rows', async () => {
     const dataDir = createTempDir();
 
     const transferHtml = await renderVoucherHtml(
@@ -772,24 +772,32 @@ describe('1:1 mm Print Engine, Security, ChromiumPool & pdf-lib Attachment Merge
     expect(transferHtml).not.toContain('<script>alert(1)</script>');
     expect((transferHtml.match(/<tr class="detail-row[^"]*">/g) ?? []).length).toBeGreaterThanOrEqual(5);
 
-    const otherHtml = await renderVoucherHtml(
+    const payrollHtml = await renderVoucherHtml(
       makeSampleVoucher({
-        type: 'other',
-        voucherNo: 'QT-20261221-001',
-        title: '园区押金申请',
-        totalAmountCents: 50000,
-        totalAmountUpper: '伍佰元整',
+        type: 'payroll',
+        voucherNo: 'GZ-20261221-001',
+        title: '2026年12月全员月度工资发放审批',
+        totalAmountCents: 25900000,
+        totalAmountUpper: '贰拾伍万玖仟元整',
         formData: {
+          payrollMonth: '2026-12',
+          headcount: 25,
+          paymentMethod: 'bank_transfer',
+          payDate: '2026-12-25',
+          grossAmountCents: 28500000,
+          socialSecurityCents: 2150000,
+          taxCents: 450000,
+          otherDeductionCents: 0,
           handlerName: '张敏',
-          otherCategory: '押金/保证金',
-          remark: '可退押金',
+          remark: '含年终绩效<script>alert(1)</script>',
         },
         items: [
           {
-            category: '押金/保证金',
-            description: '门禁卡押金',
+            category: '月度工资',
+            description: '全员实发工资',
             itemDate: '2026-12-20',
-            amountCents: 50000,
+            quantity: 25,
+            amountCents: 25900000,
           },
         ],
       }),
@@ -800,24 +808,147 @@ describe('1:1 mm Print Engine, Security, ChromiumPool & pdf-lib Attachment Merge
         dataDir,
       },
     );
-    expect(otherHtml).toContain('其他事项申请单');
-    expect(otherHtml).toContain('押金/保证金');
-    expect(otherHtml).toContain('张敏');
-    expect(otherHtml).toContain('size: 210mm 148mm');
-    expect(otherHtml).toContain('复打件');
-    expect((otherHtml.match(/<tr class="detail-row[^"]*">/g) ?? []).length).toBeGreaterThanOrEqual(5);
+    expect(payrollHtml).toContain('工资发放审批单');
+    expect(payrollHtml).toContain('2026-12');
+    expect(payrollHtml).toContain('25 人');
+    expect(payrollHtml).toContain('银行代发');
+    expect(payrollHtml).toContain('2026-12-25');
+    expect(payrollHtml).toContain('应发合计：¥ 285,000.00');
+    expect(payrollHtml).toContain('社保公积金代扣：¥ 21,500.00');
+    expect(payrollHtml).toContain('个税代扣：¥ 4,500.00');
+    expect(payrollHtml).not.toContain('<script>alert(1)</script>');
+    expect(payrollHtml).toContain('size: 210mm 148mm');
+    expect(payrollHtml).toContain('复打件');
+    expect((payrollHtml.match(/<tr class="detail-row[^"]*">/g) ?? []).length).toBeGreaterThanOrEqual(5);
+
+    const perfHtml = await renderVoucherHtml(
+      makeSampleVoucher({
+        type: 'performance_review',
+        voucherNo: 'JX-20261221-001',
+        title: '2026年Q4绩效考核审批',
+        totalAmountCents: 0,
+        totalAmountUpper: '零元整',
+        formData: {
+          employeeName: '陈明',
+          employeePosition: '高级工程师',
+          cycleType: 'quarterly',
+          reviewPeriod: '2026-Q4',
+          totalScore: 92.4,
+          grade: 'A',
+          performanceCoefficient: 1.15,
+          suggestedBonusCents: 500000,
+          evaluatorName: '李总监',
+          evaluationSummary: '整体优秀<script>alert(1)</script>',
+          handlerName: '张敏',
+          remark: '季度归档',
+        },
+        items: [
+          {
+            category: '核心业绩',
+            description: '核心版本按期上线',
+            itemDate: '2026-12-20',
+            quantity: 60,
+            amountCents: 0,
+            extra: { weightPct: 60, score: 95 },
+          },
+          {
+            category: '团队协作',
+            description: '跨组配合良好',
+            itemDate: '2026-12-20',
+            quantity: 40,
+            amountCents: 0,
+            extra: { weightPct: 40, score: 88.5 },
+          },
+        ],
+      }),
+      DEFAULT_SETTINGS,
+      {
+        paperSize: 'A4_PORTRAIT',
+        showReprintWatermark: true,
+        signatureDataUrl: VALID_PNG_DATA_URL,
+        dataDir,
+      },
+    );
+    expect(perfHtml).toContain('绩效考核审批单');
+    expect(perfHtml).toContain('陈明');
+    expect(perfHtml).toContain('2026-Q4');
+    expect(perfHtml).toContain('综合评分：92.4 分');
+    expect(perfHtml).toContain('考核等级：A');
+    expect(perfHtml).toContain('参考绩效奖金：¥ 5,000.00');
+    expect(perfHtml).toContain('不计入台账支出');
+    expect(perfHtml).toContain(VALID_PNG_DATA_URL);
+    expect(perfHtml).not.toContain('<script>alert(1)</script>');
+    expect((perfHtml.match(/<tr class="detail-row[^"]*">/g) ?? []).length).toBeGreaterThanOrEqual(5);
+
+    const salHtml = await renderVoucherHtml(
+      makeSampleVoucher({
+        type: 'salary_adjustment',
+        voucherNo: 'TX-20261221-001',
+        title: '陈明晋升调薪审批',
+        totalAmountCents: 0,
+        totalAmountUpper: '零元整',
+        formData: {
+          employeeName: '陈明',
+          employeePosition: '高级工程师',
+          newPosition: '技术主管',
+          adjustmentType: 'promotion',
+          effectiveMonth: '2027-01',
+          beforeMonthlyCents: 800000,
+          afterMonthlyCents: 1200000,
+          deltaMonthlyCents: 400000,
+          adjustmentRatioPct: 50,
+          adjustmentReason: '晋升主管<script>alert(2)</script>',
+          handlerName: '张敏',
+        },
+        items: [
+          {
+            category: '基本工资',
+            description: '晋升调档',
+            itemDate: '2026-12-20',
+            amountCents: 1000000,
+            extra: { beforeCents: 800000, afterCents: 1000000, deltaCents: 200000 },
+          },
+          {
+            category: '管理津贴',
+            description: '新增津贴',
+            itemDate: '2026-12-20',
+            amountCents: 200000,
+            extra: { beforeCents: 0, afterCents: 200000, deltaCents: 200000 },
+          },
+        ],
+      }),
+      DEFAULT_SETTINGS,
+      {
+        paperSize: 'A5_LANDSCAPE',
+        showReprintWatermark: false,
+        dataDir,
+      },
+    );
+    expect(salHtml).toContain('薪资调整审批单');
+    expect(salHtml).toContain('晋升调薪');
+    expect(salHtml).toContain('2027-01');
+    expect(salHtml).toContain('8,000.00');
+    expect(salHtml).toContain('12,000.00');
+    expect(salHtml).toContain('+¥ 4,000.00');
+    expect(salHtml).toContain('调幅 +50%');
+    expect(salHtml).toContain('不计入台账支出');
+    expect(salHtml).not.toContain('<script>alert(2)</script>');
+    expect(salHtml).toContain('size: 210mm 148mm');
+    expect((salHtml.match(/<tr class="detail-row[^"]*">/g) ?? []).length).toBeGreaterThanOrEqual(5);
   });
 
-  it('removes the cashier column across all 5 print templates and supports non-destructive timestamp overrides', async () => {
+  it('removes the cashier column across all 7 print templates and supports non-destructive timestamp overrides', async () => {
     const dataDir = createTempDir();
 
-    // 1. All 5 templates have 3 signature columns and no cashier column text
+    // 1. All 7 templates have 3 signature columns and no cashier column text
     const templateCases: Array<{ type: VoucherDTO['type']; forbiddenLabel: string }> = [
       { type: 'expense', forbiddenLabel: '出纳/打款复核' },
       { type: 'travel', forbiddenLabel: '出纳/结算复核' },
       { type: 'payment', forbiddenLabel: '出纳/付款执行' },
       { type: 'corporate_transfer', forbiddenLabel: '出纳/转账执行' },
-      { type: 'other', forbiddenLabel: '出纳/办理复核' },
+      { type: 'payroll', forbiddenLabel: '出纳/发放复核' },
+      { type: 'performance_review', forbiddenLabel: '出纳/' },
+      { type: 'salary_adjustment', forbiddenLabel: '出纳/' },
     ];
     for (const tc of templateCases) {
       const rendered = await renderVoucherHtml(

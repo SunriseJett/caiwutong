@@ -1,7 +1,17 @@
 import { isValidCalendarDate } from './date.js';
+import type { PerformanceGrade } from './types.js';
+
+export const PERFORMANCE_GRADE_COEFFICIENTS: Record<PerformanceGrade, number> = {
+  S: 1.3,
+  A: 1.15,
+  B: 1.0,
+  C: 0.8,
+  D: 0,
+};
 
 export const MAX_VOUCHER_ITEMS = 50;
 export const MAX_VOUCHER_ATTACHMENTS = 20;
+export const MAX_PAYROLL_HEADCOUNT = 9999;
 export const MAX_ATTACHMENT_FILE_BYTES = 15 * 1024 * 1024;
 export const MAX_VERIFY_FILE_BYTES = 64 * 1024;
 
@@ -15,7 +25,6 @@ export const FIELD_MAX_LENGTH = {
   payeeName: 100,
   bankName: 100,
   contractNo: 80,
-  otherCategory: 60,
   travelReason: 200,
   remark: 500,
   comment: 500,
@@ -30,6 +39,10 @@ export const FIELD_MAX_LENGTH = {
   wecomSecret: 256,
   url: 500,
   verifyFilename: 128,
+  position: 64,
+  reviewPeriod: 40,
+  evaluationSummary: 500,
+  adjustmentReason: 500,
 } as const;
 
 export const USERNAME_REGEX = /^[a-zA-Z0-9_.-]{2,64}$/;
@@ -201,6 +214,159 @@ export function validateOverdueRemindHours(raw: string | number): {
   }
 
   return { hours: num, error: null };
+}
+
+export function validatePayrollHeadcount(raw: string | number): {
+  headcount: number;
+  error: string | null;
+} {
+  let num: number;
+  if (typeof raw === 'number') {
+    num = raw;
+  } else {
+    const trimmed = raw.trim();
+    if (!trimmed || !/^\d+$/.test(trimmed)) {
+      return { headcount: 0, error: `发薪人数必须为 1～${MAX_PAYROLL_HEADCOUNT} 的整数` };
+    }
+    num = Number.parseInt(trimmed, 10);
+  }
+
+  if (!Number.isInteger(num) || num < 1 || num > MAX_PAYROLL_HEADCOUNT) {
+    return { headcount: 0, error: `发薪人数必须为 1～${MAX_PAYROLL_HEADCOUNT} 的整数` };
+  }
+
+  return { headcount: num, error: null };
+}
+
+export function suggestPerformanceGrade(score: number): PerformanceGrade {
+  if (score >= 95) return 'S';
+  if (score >= 85) return 'A';
+  if (score >= 70) return 'B';
+  if (score >= 60) return 'C';
+  return 'D';
+}
+
+export function sanitizeScoreInput(raw: string): string {
+  const half = toHalfWidthDigitsAndDot(raw);
+  const cleaned = half.replace(/[^0-9.]/g, '');
+  if (!cleaned) {
+    return '';
+  }
+  const firstDot = cleaned.indexOf('.');
+  if (firstDot >= 0) {
+    const intRaw = cleaned.slice(0, firstDot).replace(/^0+(?=\d)/, '').slice(0, 3);
+    const intPart = intRaw || '0';
+    const fracPart = cleaned.slice(firstDot + 1).replace(/\./g, '').slice(0, 1);
+    return `${intPart}.${fracPart}`;
+  }
+  return cleaned.replace(/^0+(?=\d)/, '').slice(0, 3);
+}
+
+export function validatePerformanceScore(
+  raw: string | number,
+  label = '单项得分',
+): { score: number; error: string | null } {
+  let num: number;
+  if (typeof raw === 'number') {
+    num = raw;
+  } else {
+    const trimmed = raw.trim();
+    if (!trimmed || !/^\d+(?:\.\d+)?$/.test(trimmed)) {
+      return { score: 0, error: `${label}必须为 0～100 的数值（最多 1 位小数）` };
+    }
+    num = Number(trimmed);
+  }
+
+  if (
+    !Number.isFinite(num) ||
+    num < 0 ||
+    num > 100 ||
+    Math.abs(Math.round(num * 10) - num * 10) > 1e-6
+  ) {
+    return { score: 0, error: `${label}必须为 0～100 的数值（最多 1 位小数）` };
+  }
+
+  return { score: Math.round(num * 10) / 10, error: null };
+}
+
+export function validatePerformanceWeight(
+  raw: string | number,
+): { weight: number; error: string | null } {
+  let num: number;
+  if (typeof raw === 'number') {
+    num = raw;
+  } else {
+    const trimmed = raw.trim();
+    if (!trimmed || !/^\d+$/.test(trimmed)) {
+      return { weight: 0, error: '指标权重必须为 1～100 的整数' };
+    }
+    num = Number.parseInt(trimmed, 10);
+  }
+
+  if (!Number.isInteger(num) || num < 1 || num > 100) {
+    return { weight: 0, error: '指标权重必须为 1～100 的整数' };
+  }
+
+  return { weight: num, error: null };
+}
+
+export function sanitizeCoefficientInput(raw: string): string {
+  const half = toHalfWidthDigitsAndDot(raw);
+  const cleaned = half.replace(/[^0-9.]/g, '');
+  if (!cleaned) {
+    return '';
+  }
+  const firstDot = cleaned.indexOf('.');
+  if (firstDot >= 0) {
+    const intRaw = cleaned.slice(0, firstDot).replace(/^0+(?=\d)/, '').slice(0, 1);
+    const intPart = intRaw || '0';
+    const fracPart = cleaned.slice(firstDot + 1).replace(/\./g, '').slice(0, 2);
+    return `${intPart}.${fracPart}`;
+  }
+  return cleaned.replace(/^0+(?=\d)/, '').slice(0, 1);
+}
+
+export function validatePerformanceCoefficient(
+  raw: string | number,
+): { coefficient: number; error: string | null } {
+  let num: number;
+  if (typeof raw === 'number') {
+    num = raw;
+  } else {
+    const trimmed = raw.trim();
+    if (!trimmed || !/^\d+(?:\.\d+)?$/.test(trimmed)) {
+      return { coefficient: 0, error: '绩效系数必须为 0～3 的数值（最多 2 位小数）' };
+    }
+    num = Number(trimmed);
+  }
+
+  if (
+    !Number.isFinite(num) ||
+    num < 0 ||
+    num > 3 ||
+    Math.abs(Math.round(num * 100) - num * 100) > 1e-6
+  ) {
+    return { coefficient: 0, error: '绩效系数必须为 0～3 的数值（最多 2 位小数）' };
+  }
+
+  return { coefficient: Math.round(num * 100) / 100, error: null };
+}
+
+export function computeWeightedPerformanceScore(
+  items: Array<{ weightPct: number; score: number }>,
+): number {
+  const total = items.reduce((sum, it) => sum + it.weightPct * it.score, 0);
+  return Math.round(total / 10) / 10;
+}
+
+export function computeSalaryAdjustmentRatioPct(
+  beforeCents: number,
+  afterCents: number,
+): number | null {
+  if (!Number.isFinite(beforeCents) || beforeCents <= 0) {
+    return null;
+  }
+  return Math.round(((afterCents - beforeCents) / beforeCents) * 1000) / 10;
 }
 
 export function validateAttachmentFileMeta(file: {

@@ -5,21 +5,33 @@ import {
   FIELD_MAX_LENGTH,
   MAX_AMOUNT_CENTS,
   MAX_AMOUNT_YUAN_LABEL,
+  PERFORMANCE_GRADE_COEFFICIENTS,
   canTransition,
   canUserActOnVoucher,
   centsToChineseUpper,
+  computeSalaryAdjustmentRatioPct,
   computeTravelNetPayable,
+  computeWeightedPerformanceScore,
+  isNonExpenditureVoucherType,
   normalizeBankAccount,
   validateBankAccount,
   validateDateRange,
+  validateEffectiveMonth,
   validateExpectedRepayDate,
   validateHistoricalDate,
+  validatePayrollHeadcount,
+  validatePayrollMonth,
+  validatePayrollPayDate,
+  validatePerformanceCoefficient,
+  validatePerformanceScore,
+  validatePerformanceWeight,
   validateTravelDays,
   type ApprovalAction,
   type ApprovalLogDTO,
   type AttachmentDTO,
   type BossSignInput,
   type CreateVoucherInput,
+  type PerformanceGrade,
   type ReviewActionInput,
   type UpdateVoucherInput,
   type UserDTO,
@@ -50,7 +62,9 @@ const VOUCHER_PREFIX_MAP: Record<VoucherType, string> = {
   travel: 'CL',
   payment: 'FK',
   corporate_transfer: 'DG',
-  other: 'QT',
+  payroll: 'GZ',
+  performance_review: 'JX',
+  salary_adjustment: 'TX',
 };
 
 const VOUCHER_TYPE_LABELS: Record<VoucherType, string> = {
@@ -58,7 +72,9 @@ const VOUCHER_TYPE_LABELS: Record<VoucherType, string> = {
   travel: '差旅报销',
   payment: '付款申请',
   corporate_transfer: '对公转账',
-  other: '其他',
+  payroll: '工资单',
+  performance_review: '绩效考核',
+  salary_adjustment: '薪资调整',
 };
 
 const VOUCHER_STATUS_LABELS: Record<VoucherStatus, string> = {
@@ -196,16 +212,215 @@ const FORM_DATA_TEXT_LIMITS: Array<[string, string, number]> = [
   ['bankName', '开户银行', FIELD_MAX_LENGTH.bankName],
   ['contractNo', '合同/对账单号', FIELD_MAX_LENGTH.contractNo],
   ['handlerName', '经办人', FIELD_MAX_LENGTH.personName],
-  ['otherCategory', '事项分类', FIELD_MAX_LENGTH.otherCategory],
+  ['employeeName', '员工姓名', FIELD_MAX_LENGTH.personName],
+  ['employeePosition', '岗位/职级', FIELD_MAX_LENGTH.position],
+  ['newPosition', '调整后岗位/职级', FIELD_MAX_LENGTH.position],
+  ['reviewPeriod', '考核期间', FIELD_MAX_LENGTH.reviewPeriod],
+  ['evaluatorName', '考核评价人', FIELD_MAX_LENGTH.personName],
+  ['evaluationSummary', '综合评语', FIELD_MAX_LENGTH.evaluationSummary],
+  ['adjustmentReason', '调薪依据与说明', FIELD_MAX_LENGTH.adjustmentReason],
 ];
 
 const VALID_PAYMENT_METHODS = new Set(['bank_transfer', 'online_banking', 'cash']);
+const VALID_PERF_CYCLE_TYPES = new Set(['monthly', 'quarterly', 'semi_annual', 'annual']);
+const VALID_PERF_GRADES = new Set(['S', 'A', 'B', 'C', 'D']);
+const VALID_SALARY_ADJUSTMENT_TYPES = new Set([
+  'probation',
+  'promotion',
+  'annual_review',
+  'special',
+  'demotion',
+]);
+
+interface NormalizedItemsResult {
+  items: VoucherItemDTO[];
+  totalAmountCents: number;
+  perfTotalScore?: number;
+  salaryTotals?: {
+    beforeMonthlyCents: number;
+    afterMonthlyCents: number;
+    deltaMonthlyCents: number;
+    adjustmentRatioPct: number | null;
+  };
+}
+
+function normalizeItemsForType(
+  type: VoucherType,
+  rawItems: VoucherItemDTO[],
+): NormalizedItemsResult {
+  if (rawItems.length === 0) {
+    throw new VoucherError(400, 'VALIDATION_ERROR', '至少需要一条明细');
+  }
+
+  if (type === 'performance_review') {
+    const normalized: VoucherItemDTO[] = [];
+    const scoreEntries: Array<{ weightPct: number; score: number }> = [];
+    let weightSum = 0;
+
+    for (let i = 0; i < rawItems.length; i += 1) {
+      const item = rawItems[i]!;
+      if (item.amountCents !== 0) {
+        throw new VoucherError(
+          400,
+          'VALIDATION_ERROR',
+          '绩效考核单不计支出，明细金额必须为 0',
+        );
+      }
+
+      const rawWeight = item.extra?.['weightPct'] ?? item.quantity;
+      if (typeof rawWeight !== 'number') {
+        throw new VoucherError(
+          400,
+          'VALIDATION_ERROR',
+          `第 ${i + 1} 项指标权重必须为 1～100 的整数`,
+        );
+      }
+      const wCheck = validatePerformanceWeight(rawWeight);
+      if (wCheck.error) {
+        throw new VoucherError(400, 'VALIDATION_ERROR', `第 ${i + 1} 项${wCheck.error}`);
+      }
+
+      const rawScore = item.extra?.['score'];
+      if (typeof rawScore !== 'number') {
+        throw new VoucherError(
+          400,
+          'VALIDATION_ERROR',
+          `第 ${i + 1} 项指标得分必须为 0～100 的数值（最多 1 位小数）`,
+        );
+      }
+      const sCheck = validatePerformanceScore(rawScore, `第 ${i + 1} 项指标得分`);
+      if (sCheck.error) {
+        throw new VoucherError(400, 'VALIDATION_ERROR', sCheck.error);
+      }
+
+      weightSum += wCheck.weight;
+      scoreEntries.push({ weightPct: wCheck.weight, score: sCheck.score });
+      normalized.push({
+        ...item,
+        quantity: wCheck.weight,
+        amountCents: 0,
+        extra: { weightPct: wCheck.weight, score: sCheck.score },
+      });
+    }
+
+    if (weightSum !== 100) {
+      throw new VoucherError(
+        400,
+        'VALIDATION_ERROR',
+        `考核指标权重合计必须为 100%（当前 ${weightSum}%）`,
+      );
+    }
+
+    return {
+      items: normalized,
+      totalAmountCents: 0,
+      perfTotalScore: computeWeightedPerformanceScore(scoreEntries),
+    };
+  }
+
+  if (type === 'salary_adjustment') {
+    const normalized: VoucherItemDTO[] = [];
+    let beforeSum = 0;
+    let afterSum = 0;
+
+    for (let i = 0; i < rawItems.length; i += 1) {
+      const item = rawItems[i]!;
+      const rawBefore = item.extra?.['beforeCents'];
+      const rawAfter = item.extra?.['afterCents'] ?? item.amountCents;
+
+      if (
+        typeof rawBefore !== 'number' ||
+        !Number.isInteger(rawBefore) ||
+        rawBefore < 0 ||
+        rawBefore > MAX_AMOUNT_CENTS
+      ) {
+        throw new VoucherError(
+          400,
+          'VALIDATION_ERROR',
+          `第 ${i + 1} 项调薪前金额必须为 0～${MAX_AMOUNT_YUAN_LABEL} 元`,
+        );
+      }
+      if (
+        typeof rawAfter !== 'number' ||
+        !Number.isInteger(rawAfter) ||
+        rawAfter < 0 ||
+        rawAfter > MAX_AMOUNT_CENTS
+      ) {
+        throw new VoucherError(
+          400,
+          'VALIDATION_ERROR',
+          `第 ${i + 1} 项调薪后金额必须为 0～${MAX_AMOUNT_YUAN_LABEL} 元`,
+        );
+      }
+
+      beforeSum += rawBefore;
+      afterSum += rawAfter;
+      normalized.push({
+        ...item,
+        quantity: null,
+        amountCents: rawAfter,
+        extra: {
+          beforeCents: rawBefore,
+          afterCents: rawAfter,
+          deltaCents: rawAfter - rawBefore,
+        },
+      });
+    }
+
+    if (beforeSum > MAX_AMOUNT_CENTS) {
+      throw new VoucherError(
+        400,
+        'VALIDATION_ERROR',
+        `调薪前月薪合计不能超过 ${MAX_AMOUNT_YUAN_LABEL} 元`,
+      );
+    }
+    if (afterSum > MAX_AMOUNT_CENTS) {
+      throw new VoucherError(
+        400,
+        'VALIDATION_ERROR',
+        `调薪后月薪合计不能超过 ${MAX_AMOUNT_YUAN_LABEL} 元`,
+      );
+    }
+    if (beforeSum + afterSum <= 0) {
+      throw new VoucherError(
+        400,
+        'VALIDATION_ERROR',
+        '调薪前与调薪后月薪不能同时为 0',
+      );
+    }
+
+    return {
+      items: normalized,
+      totalAmountCents: 0,
+      salaryTotals: {
+        beforeMonthlyCents: beforeSum,
+        afterMonthlyCents: afterSum,
+        deltaMonthlyCents: afterSum - beforeSum,
+        adjustmentRatioPct: computeSalaryAdjustmentRatioPct(beforeSum, afterSum),
+      },
+    };
+  }
+
+  let total = 0;
+  for (let i = 0; i < rawItems.length; i += 1) {
+    if (rawItems[i]!.amountCents <= 0) {
+      throw new VoucherError(400, 'VALIDATION_ERROR', '明细金额必须大于 0');
+    }
+    total += rawItems[i]!.amountCents;
+  }
+
+  return {
+    items: rawItems,
+    totalAmountCents: total,
+  };
+}
 
 function normalizeFormDataForType(
   type: VoucherType,
   formData: Record<string, unknown>,
   totalAmountCents: number,
   occurredDate: string,
+  derived?: Pick<NormalizedItemsResult, 'perfTotalScore' | 'salaryTotals'>,
 ): Record<string, unknown> {
   const next: Record<string, unknown> = { ...formData };
 
@@ -408,6 +623,172 @@ function normalizeFormDataForType(
     }
   }
 
+  if (type === 'payroll') {
+    const rawMonth = next['payrollMonth'];
+    if (typeof rawMonth !== 'string' || rawMonth.trim().length === 0) {
+      throw new VoucherError(400, 'VALIDATION_ERROR', '工资单必须填写计薪月份');
+    }
+    const trimmedMonth = rawMonth.trim();
+    const monthErr = validatePayrollMonth(trimmedMonth);
+    if (monthErr) {
+      throw new VoucherError(400, 'VALIDATION_ERROR', monthErr);
+    }
+    next['payrollMonth'] = trimmedMonth;
+
+    const rawHeadcount = next['headcount'];
+    if (rawHeadcount === undefined || rawHeadcount === null || rawHeadcount === '') {
+      throw new VoucherError(400, 'VALIDATION_ERROR', '工资单必须填写发薪人数');
+    }
+    if (typeof rawHeadcount !== 'number') {
+      throw new VoucherError(400, 'VALIDATION_ERROR', '发薪人数必须为 1～9999 的整数');
+    }
+    const hcCheck = validatePayrollHeadcount(rawHeadcount);
+    if (hcCheck.error) {
+      throw new VoucherError(400, 'VALIDATION_ERROR', hcCheck.error);
+    }
+    next['headcount'] = hcCheck.headcount;
+
+    const rawPaymentMethod = next['paymentMethod'];
+    if (rawPaymentMethod === undefined || rawPaymentMethod === null || rawPaymentMethod === '') {
+      next['paymentMethod'] = 'bank_transfer';
+    } else if (typeof rawPaymentMethod !== 'string' || !VALID_PAYMENT_METHODS.has(rawPaymentMethod)) {
+      throw new VoucherError(400, 'VALIDATION_ERROR', '付款方式无效');
+    }
+
+    const rawPayDate = next['payDate'];
+    if (rawPayDate !== undefined && rawPayDate !== null && rawPayDate !== '') {
+      if (typeof rawPayDate !== 'string') {
+        throw new VoucherError(
+          400,
+          'VALIDATION_ERROR',
+          '计划发薪日期不是有效的年月日（需为 YYYY-MM-DD）',
+        );
+      }
+      const trimmedPayDate = rawPayDate.trim();
+      if (trimmedPayDate.length > 0) {
+        const payDateErr = validatePayrollPayDate(trimmedPayDate);
+        if (payDateErr) {
+          throw new VoucherError(400, 'VALIDATION_ERROR', payDateErr);
+        }
+        next['payDate'] = trimmedPayDate;
+      } else {
+        next['payDate'] = '';
+      }
+    } else {
+      next['payDate'] = '';
+    }
+
+    const payrollAmountFields: Array<[string, string]> = [
+      ['grossAmountCents', '应发合计'],
+      ['socialSecurityCents', '个人社保公积金代扣'],
+      ['taxCents', '个人所得税代扣'],
+      ['otherDeductionCents', '其他扣款'],
+    ];
+    for (const [key, label] of payrollAmountFields) {
+      const rawVal = next[key];
+      if (rawVal === undefined || rawVal === null) continue;
+      if (typeof rawVal !== 'number' || !Number.isInteger(rawVal) || rawVal < 0) {
+        throw new VoucherError(400, 'VALIDATION_ERROR', `${label}必须为非负整数分`);
+      }
+      if (rawVal > MAX_AMOUNT_CENTS) {
+        throw new VoucherError(
+          400,
+          'VALIDATION_ERROR',
+          `${label}不能超过 ${MAX_AMOUNT_YUAN_LABEL} 元`,
+        );
+      }
+    }
+  }
+
+  if (type === 'performance_review') {
+    const rawEmp = next['employeeName'];
+    if (typeof rawEmp !== 'string' || rawEmp.trim().length === 0) {
+      throw new VoucherError(400, 'VALIDATION_ERROR', '绩效考核单必须填写被考核员工姓名');
+    }
+
+    const rawPeriod = next['reviewPeriod'];
+    if (typeof rawPeriod !== 'string' || rawPeriod.trim().length === 0) {
+      throw new VoucherError(400, 'VALIDATION_ERROR', '绩效考核单必须填写考核期间');
+    }
+
+    const rawGrade = next['grade'];
+    if (typeof rawGrade !== 'string' || !VALID_PERF_GRADES.has(rawGrade)) {
+      throw new VoucherError(400, 'VALIDATION_ERROR', '请选择有效的考核等级（S/A/B/C/D）');
+    }
+    const grade = rawGrade as PerformanceGrade;
+
+    const rawCycle = next['cycleType'];
+    if (rawCycle === undefined || rawCycle === null || rawCycle === '') {
+      next['cycleType'] = 'quarterly';
+    } else if (typeof rawCycle !== 'string' || !VALID_PERF_CYCLE_TYPES.has(rawCycle)) {
+      throw new VoucherError(400, 'VALIDATION_ERROR', '考核周期类型无效');
+    }
+
+    const rawCoeff = next['performanceCoefficient'];
+    if (rawCoeff === undefined || rawCoeff === null || rawCoeff === '') {
+      next['performanceCoefficient'] = PERFORMANCE_GRADE_COEFFICIENTS[grade];
+    } else if (typeof rawCoeff !== 'number') {
+      throw new VoucherError(400, 'VALIDATION_ERROR', '绩效系数必须为 0～3 的数值（最多 2 位小数）');
+    } else {
+      const cCheck = validatePerformanceCoefficient(rawCoeff);
+      if (cCheck.error) {
+        throw new VoucherError(400, 'VALIDATION_ERROR', cCheck.error);
+      }
+      next['performanceCoefficient'] = cCheck.coefficient;
+    }
+
+    const rawBonus = next['suggestedBonusCents'];
+    if (rawBonus === undefined || rawBonus === null) {
+      next['suggestedBonusCents'] = 0;
+    } else if (typeof rawBonus !== 'number' || !Number.isInteger(rawBonus) || rawBonus < 0) {
+      throw new VoucherError(400, 'VALIDATION_ERROR', '参考绩效奖金必须为非负整数分');
+    } else if (rawBonus > MAX_AMOUNT_CENTS) {
+      throw new VoucherError(
+        400,
+        'VALIDATION_ERROR',
+        `参考绩效奖金不能超过 ${MAX_AMOUNT_YUAN_LABEL} 元`,
+      );
+    }
+
+    if (derived?.perfTotalScore !== undefined) {
+      next['totalScore'] = derived.perfTotalScore;
+    }
+  }
+
+  if (type === 'salary_adjustment') {
+    const rawEmp = next['employeeName'];
+    if (typeof rawEmp !== 'string' || rawEmp.trim().length === 0) {
+      throw new VoucherError(400, 'VALIDATION_ERROR', '薪资调整单必须填写员工姓名');
+    }
+
+    const rawAdjType = next['adjustmentType'];
+    if (typeof rawAdjType !== 'string' || !VALID_SALARY_ADJUSTMENT_TYPES.has(rawAdjType)) {
+      throw new VoucherError(400, 'VALIDATION_ERROR', '请选择有效的调薪类型');
+    }
+
+    const rawEffMonth = next['effectiveMonth'];
+    if (typeof rawEffMonth !== 'string' || rawEffMonth.trim().length === 0) {
+      throw new VoucherError(400, 'VALIDATION_ERROR', '薪资调整单必须填写生效月份');
+    }
+    const effErr = validateEffectiveMonth(rawEffMonth.trim());
+    if (effErr) {
+      throw new VoucherError(400, 'VALIDATION_ERROR', effErr);
+    }
+    next['effectiveMonth'] = rawEffMonth.trim();
+
+    const rawReason = next['adjustmentReason'];
+    if (typeof rawReason !== 'string' || rawReason.trim().length === 0) {
+      throw new VoucherError(400, 'VALIDATION_ERROR', '薪资调整单必须填写调薪依据与说明');
+    }
+
+    if (derived?.salaryTotals) {
+      next['beforeMonthlyCents'] = derived.salaryTotals.beforeMonthlyCents;
+      next['afterMonthlyCents'] = derived.salaryTotals.afterMonthlyCents;
+      next['deltaMonthlyCents'] = derived.salaryTotals.deltaMonthlyCents;
+      next['adjustmentRatioPct'] = derived.salaryTotals.adjustmentRatioPct;
+    }
+  }
+
   return next;
 }
 
@@ -450,8 +831,16 @@ function extractActualClaimant(
   ) {
     return formData['payeeName'].trim();
   }
-  if (type === 'other' && typeof formData['handlerName'] === 'string' && formData['handlerName'].trim()) {
+  if (type === 'payroll' && typeof formData['handlerName'] === 'string' && formData['handlerName'].trim()) {
     return formData['handlerName'].trim();
+  }
+  if (isNonExpenditureVoucherType(type)) {
+    if (typeof formData['employeeName'] === 'string' && formData['employeeName'].trim()) {
+      return formData['employeeName'].trim();
+    }
+    if (typeof formData['handlerName'] === 'string' && formData['handlerName'].trim()) {
+      return formData['handlerName'].trim();
+    }
   }
   return applicantName;
 }
@@ -766,7 +1155,7 @@ export class VoucherService {
     const aggRow = this.appDb.db
       .select({
         total: sql<number>`count(*)`,
-        totalAmountCents: sql<number>`coalesce(sum(${vouchers.totalAmountCents}), 0)`,
+        totalAmountCents: sql<number>`coalesce(sum(case when ${vouchers.type} in ('performance_review', 'salary_adjustment') then 0 else ${vouchers.totalAmountCents} end), 0)`,
       })
       .from(vouchers)
       .where(finalWhere)
@@ -833,13 +1222,17 @@ export class VoucherService {
    * Creates a new voucher (as `draft` or immediately submitted as `pending_finance`).
    */
   create(input: CreateVoucherInput, currentUser: UserDTO): VoucherDTO {
-    const totalAmountCents = input.items.reduce((sum, item) => sum + item.amountCents, 0);
+    const normalizedItemsResult = normalizeItemsForType(input.type, input.items);
+    const totalAmountCents = isNonExpenditureVoucherType(input.type)
+      ? 0
+      : normalizedItemsResult.totalAmountCents;
     const totalAmountUpper = centsToChineseUpper(totalAmountCents);
     const normalizedFormData = normalizeFormDataForType(
       input.type,
       input.formData ?? {},
       totalAmountCents,
       input.occurredDate,
+      normalizedItemsResult,
     );
 
     const voucherId = crypto.randomUUID();
@@ -883,7 +1276,7 @@ export class VoucherService {
         })
         .run();
 
-      input.items.forEach((item, idx) => {
+      normalizedItemsResult.items.forEach((item, idx) => {
         this.appDb.db
           .insert(voucherItems)
           .values({
@@ -949,9 +1342,21 @@ export class VoucherService {
       }
 
       const nextType = input.type ?? existing.type;
-      const nextTotalAmountCents = input.items
-        ? input.items.reduce((sum, item) => sum + item.amountCents, 0)
-        : existing.totalAmountCents;
+      const itemsToValidate: VoucherItemDTO[] =
+        input.items !== undefined
+          ? input.items
+          : this.appDb.db
+              .select()
+              .from(voucherItems)
+              .where(eq(voucherItems.voucherId, id))
+              .orderBy(asc(voucherItems.sortOrder))
+              .all()
+              .map((item) => this.mapItemRow(item));
+
+      const normalizedItemsResult = normalizeItemsForType(nextType, itemsToValidate);
+      const nextTotalAmountCents = isNonExpenditureVoucherType(nextType)
+        ? 0
+        : normalizedItemsResult.totalAmountCents;
       const nextTotalAmountUpper = centsToChineseUpper(nextTotalAmountCents);
 
       const mergedFormData =
@@ -965,6 +1370,7 @@ export class VoucherService {
         mergedFormData,
         nextTotalAmountCents,
         nextOccurredDate,
+        normalizedItemsResult,
       );
 
       const nowIso = new Date().toISOString();
@@ -990,7 +1396,7 @@ export class VoucherService {
 
       if (input.items !== undefined) {
         this.appDb.db.delete(voucherItems).where(eq(voucherItems.voucherId, id)).run();
-        input.items.forEach((item, idx) => {
+        normalizedItemsResult.items.forEach((item, idx) => {
           this.appDb.db
             .insert(voucherItems)
             .values({
@@ -1084,6 +1490,83 @@ export class VoucherService {
       toStatus: 'pending_finance',
       operatorId: currentUser.id,
       comment: input.comment ?? null,
+    });
+
+    return this.getHydratedById(id);
+  }
+
+  /**
+   * Withdraws a `pending_finance` or `pending_boss` voucher owned by the caller back to `draft`.
+   * Clears prior finance review metadata on the voucher row while preserving the audit trail in `approval_logs`.
+   */
+  withdraw(
+    id: string,
+    input: { version?: number; comment?: string },
+    currentUser: UserDTO,
+  ): VoucherDTO {
+    const transitionInfo = this.appDb.sqlite.transaction(() => {
+      const existing = this.loadVoucherOrThrow(id);
+
+      if (existing.applicantId !== currentUser.id) {
+        throw new VoucherError(403, 'FORBIDDEN', '只有申请人本人可以撤回单据');
+      }
+
+      if (!canTransition(existing.status, 'draft')) {
+        throw new VoucherError(409, 'CONFLICT', '只有待财务审或待老板签状态的单据可以撤回');
+      }
+
+      if (input.version !== undefined && input.version !== existing.version) {
+        throw new VoucherError(409, 'CONFLICT', '单据版本冲突，请刷新后重试');
+      }
+
+      const nowIso = new Date().toISOString();
+      const result = this.appDb.db
+        .update(vouchers)
+        .set({
+          status: 'draft',
+          financeReviewerId: null,
+          financeReviewedAt: null,
+          financeRemark: null,
+          version: sql`${vouchers.version} + 1`,
+          updatedAt: nowIso,
+        })
+        .where(
+          and(
+            eq(vouchers.id, id),
+            eq(vouchers.version, existing.version),
+            eq(vouchers.status, existing.status),
+          ),
+        )
+        .run();
+
+      if (result.changes !== 1) {
+        throw new VoucherError(409, 'CONFLICT', '单据状态已变化，请刷新后重试');
+      }
+
+      this.insertApprovalLog({
+        voucherId: id,
+        operatorId: currentUser.id,
+        action: 'withdraw',
+        fromStatus: existing.status,
+        toStatus: 'draft',
+        comment: input.comment?.trim() || null,
+        createdAt: nowIso,
+      });
+
+      return {
+        voucherNo: existing.voucherNo,
+        fromStatus: existing.status,
+      };
+    }).immediate();
+
+    this.emitNotify({
+      event: 'withdraw',
+      voucherId: id,
+      voucherNo: transitionInfo.voucherNo,
+      fromStatus: transitionInfo.fromStatus,
+      toStatus: 'draft',
+      operatorId: currentUser.id,
+      comment: input.comment?.trim() || null,
     });
 
     return this.getHydratedById(id);
@@ -1458,12 +1941,15 @@ export class VoucherService {
 
     for (const v of items) {
       const formData = v.formData ?? {};
+      const isNonExp = isNonExpenditureVoucherType(v.type);
+      const grossAmountCents = isNonExp ? 0 : v.totalAmountCents;
       const preBorrowedCents =
         v.type === 'travel' && typeof formData['preBorrowedCents'] === 'number'
           ? formData['preBorrowedCents']
           : 0;
-      const netPayableCents =
-        v.type === 'travel'
+      const netPayableCents = isNonExp
+        ? 0
+        : v.type === 'travel'
           ? typeof formData['netPayableCents'] === 'number'
             ? formData['netPayableCents']
             : computeTravelNetPayable(v.totalAmountCents, preBorrowedCents)
@@ -1471,7 +1957,27 @@ export class VoucherService {
 
       const actualClaimant = extractActualClaimant(v.type, formData, v.applicantName ?? '');
       const remarkText = typeof formData['remark'] === 'string' ? formData['remark'].trim() : '';
-      const paymentAndRemark = [v.paymentRefNo, remarkText].filter(Boolean).join(' / ');
+      let nonExpSummary = '';
+      if (v.type === 'performance_review') {
+        const period = typeof formData['reviewPeriod'] === 'string' ? formData['reviewPeriod'].trim() : '—';
+        const score = typeof formData['totalScore'] === 'number' ? formData['totalScore'] : '—';
+        const grade = typeof formData['grade'] === 'string' ? formData['grade'].trim() : '—';
+        nonExpSummary = `[不计支出] 考核期间 ${period} / 得分 ${score} / 等级 ${grade}`;
+      } else if (v.type === 'salary_adjustment') {
+        const beforeCents =
+          typeof formData['beforeMonthlyCents'] === 'number' ? formData['beforeMonthlyCents'] : 0;
+        const afterCents =
+          typeof formData['afterMonthlyCents'] === 'number' ? formData['afterMonthlyCents'] : 0;
+        const deltaCents =
+          typeof formData['deltaMonthlyCents'] === 'number'
+            ? formData['deltaMonthlyCents']
+            : afterCents - beforeCents;
+        const signedDelta = `${deltaCents >= 0 ? '+' : ''}${formatPlainYuan(deltaCents)}`;
+        const effMonth =
+          typeof formData['effectiveMonth'] === 'string' ? formData['effectiveMonth'].trim() : '—';
+        nonExpSummary = `[不计支出] 调薪 ${formatPlainYuan(beforeCents)}→${formatPlainYuan(afterCents)} (${signedDelta}) / 生效 ${effMonth}`;
+      }
+      const paymentAndRemark = [nonExpSummary, v.paymentRefNo, remarkText].filter(Boolean).join(' / ');
 
       const rowCells = [
         escapeCsvTextCell(v.voucherNo),
@@ -1482,7 +1988,7 @@ export class VoucherService {
         escapeCsvTextCell(v.department),
         escapeCsvTextCell(v.title),
         escapeCsvTextCell(v.occurredDate),
-        formatPlainYuan(v.totalAmountCents),
+        formatPlainYuan(grossAmountCents),
         formatPlainYuan(preBorrowedCents),
         formatPlainYuan(netPayableCents),
         escapeCsvTextCell(v.financeReviewerName),

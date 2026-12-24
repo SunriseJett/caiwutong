@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <title>{{VOUCHER_NO}} - 绩效考核审批单</title>
+    <style>
+      {{PAGE_SIZE_CSS}}
+      {{PRINT_BASE_CSS}}
+    </style>
+  </head>
+  <body class="{{PAPER_CLASS}}">
+    <div class="voucher-sheet">
+      {{REPRINT_WATERMARK}}
+      <div class="voucher-header">
+        <div class="company-name">{{COMPANY_NAME}}</div>
+        <h1 class="voucher-title">绩效考核审批单</h1>
+        <div class="meta-strip">
+          <span>单据编号：<strong class="mono">{{VOUCHER_NO}}</strong></span>
+          <span>考核日期：<strong class="mono">{{OCCURRED_DATE}}</strong></span>
+          <span>附单据：<strong class="mono">{{ATTACHMENT_COUNT}}</strong> 张</span>
+        </div>
+      </div>
+
+      <table class="voucher-table">
+        <colgroup>
+          <col style="width: 18mm" />
+          <col style="width: 28mm" />
+          <col style="width: 22mm" />
+          <col />
+          <col style="width: 20mm" />
+          <col style="width: 24mm" />
+        </colgroup>
+        <tbody>
+          <tr>
+            <td class="label-cell">被考核人</td>
+            <td>{{PERF_EMPLOYEE_NAME}}</td>
+            <td class="label-cell">所属部门</td>
+            <td class="center-cell">{{DEPARTMENT}}</td>
+            <td class="label-cell">岗位/职级</td>
+            <td class="center-cell">{{PERF_EMPLOYEE_POSITION}}</td>
+          </tr>
+          <tr>
+            <td class="label-cell">考核周期</td>
+            <td class="center-cell">{{PERF_CYCLE_LABEL}}</td>
+            <td class="label-cell">考核期间</td>
+            <td class="center-cell mono">{{PERF_REVIEW_PERIOD}}</td>
+            <td class="label-cell">评价人</td>
+            <td class="center-cell">{{PERF_EVALUATOR_NAME}}</td>
+          </tr>
+          <tr>
+            <td class="label-cell">考核主题</td>
+            <td colspan="5">{{TITLE}}</td>
+          </tr>
+          <tr>
+            <th>序号</th>
+            <th>考核维度</th>
+            <th colspan="2">考核指标及完成情况说明</th>
+            <th>权重</th>
+            <th>得分</th>
+          </tr>
+          {{PERF_ITEMS_ROWS}}
+          <tr class="total-row">
+            <td class="label-cell">考核结果</td>
+            <td colspan="5">{{PERF_RESULT_SUMMARY}}</td>
+          </tr>
+          <tr>
+            <td class="label-cell">综合评语</td>
+            <td colspan="5">{{PERF_EVALUATION_SUMMARY}}</td>
+          </tr>
+          <tr>
+            <td class="label-cell">备注</td>
+            <td colspan="3">{{REMARK}}</td>
+            <td class="label-cell">状态</td>
+            <td class="center-cell">{{STATUS_LABEL}}</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div class="signature-bar">
+        <table class="signature-table">
+          <colgroup>
+            <col style="width: 33.33%" />
+            <col style="width: 33.34%" />
+            <col style="width: 33.33%" />
+          </colgroup>
+          <thead>
+            <tr>
+              <th>制表/经办人</th>
+              <th>财务审核</th>
+              <th>总经理审批</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td class="sig-box">
+                <div class="sig-name">{{HANDLER_NAME}}</div>
+                <div class="sig-meta">提交人：{{APPLICANT_NAME}}</div>
+                <div class="sig-meta mono">{{CREATED_AT_SHORT}}</div>
+              </td>
+              <td class="sig-box">
+                <div class="sig-name">{{FINANCE_REVIEWER_NAME}}</div>
+                <div class="sig-meta mono">{{FINANCE_REVIEWED_AT_SHORT}}</div>
+                <div class="sig-meta">{{FINANCE_REMARK}}</div>
+              </td>
+              <td class="sig-box">
+                {{BOSS_SIGNATURE_HTML}}
+                <div class="sig-name">{{BOSS_SIGNER_NAME}}</div>
+                <div class="sig-meta mono">{{BOSS_SIGNED_AT_SHORT}}</div>
+                <div class="sig-meta">{{BOSS_REMARK}}</div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="print-footer">
+        <span>纸张规格：{{PAPER_LABEL}}</span>
+        <span>历史打印次数：{{PRINT_COUNT}} 次</span>
+        <span class="mono">生成时间：{{GENERATED_AT_SHORT}}</span>
+      </div>
+    </div>
+  </body>
+</html>

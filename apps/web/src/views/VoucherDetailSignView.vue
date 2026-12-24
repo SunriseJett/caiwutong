@@ -14,8 +14,13 @@ import {
   VOUCHER_STATUS_BADGE_CLASS,
   VOUCHER_STATUS_LABELS,
   VOUCHER_TYPE_FULL_LABELS,
+  formatAdjustmentRatio,
   formatDateTimeShort,
   formatFileSize,
+  formatPayrollPaymentMethod,
+  formatPerformanceCycle,
+  formatSalaryAdjustmentType,
+  formatSignedYuanDelta,
   getTravelNetPayableCents,
   isNegativeTravelSettlement,
 } from '../lib/voucher-format';
@@ -65,6 +70,14 @@ const canApplicantEdit = computed(
     voucher.value !== null &&
     voucher.value.applicantId === auth.user.value?.id &&
     (voucher.value.status === 'draft' || voucher.value.status === 'rejected'),
+);
+
+const canApplicantWithdraw = computed(
+  () =>
+    (auth.hasRole('hr') || auth.hasRole('finance')) &&
+    voucher.value !== null &&
+    voucher.value.applicantId === auth.user.value?.id &&
+    (voucher.value.status === 'pending_finance' || voucher.value.status === 'pending_boss'),
 );
 
 const lastSignatureHint = computed(() => {
@@ -251,6 +264,52 @@ async function handleRejectConfirm(): Promise<void> {
   }
 }
 
+async function handleWithdrawVoucher(): Promise<void> {
+  if (!voucher.value || submitting.value) return;
+  submitting.value = true;
+  errorMsg.value = '';
+  successMsg.value = '';
+  try {
+    const res = await apiFetch<{ voucher: VoucherDTO }>(
+      `/api/vouchers/${encodeURIComponent(voucher.value.id)}/withdraw`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ version: voucher.value.version }),
+      },
+    );
+    voucher.value = res.voucher;
+    successMsg.value = '单据已撤回为草稿，可修改后重提或直接作废。';
+  } catch (err) {
+    errorMsg.value =
+      err instanceof ApiError ? err.message : err instanceof Error ? err.message : '撤回单据失败';
+  } finally {
+    submitting.value = false;
+  }
+}
+
+async function handleVoidVoucher(): Promise<void> {
+  if (!voucher.value || submitting.value) return;
+  submitting.value = true;
+  errorMsg.value = '';
+  successMsg.value = '';
+  try {
+    const res = await apiFetch<{ voucher: VoucherDTO }>(
+      `/api/vouchers/${encodeURIComponent(voucher.value.id)}/void`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ version: voucher.value.version }),
+      },
+    );
+    voucher.value = res.voucher;
+    successMsg.value = `单据 ${res.voucher.voucherNo} 已作废。`;
+  } catch (err) {
+    errorMsg.value =
+      err instanceof ApiError ? err.message : err instanceof Error ? err.message : '作废单据失败';
+  } finally {
+    submitting.value = false;
+  }
+}
+
 function openInvoiceDialog(): void {
   const dlg = invoiceDialogRef.value;
   if (!dlg) return;
@@ -316,6 +375,26 @@ onUnmounted(() => {
         >
           推送直达签批
         </span>
+        <button
+          v-if="canApplicantWithdraw && voucher"
+          type="button"
+          data-testid="detail-withdraw-voucher-btn"
+          :disabled="submitting"
+          class="min-h-[44px] md:min-h-0 inline-flex items-center px-3.5 py-1.5 text-xs font-semibold text-amber-800 bg-white border border-amber-300 hover:bg-amber-50 rounded-sm disabled:opacity-50"
+          @click="handleWithdrawVoucher"
+        >
+          {{ submitting ? '撤回中...' : '撤回为草稿' }}
+        </button>
+        <button
+          v-if="canApplicantEdit && voucher"
+          type="button"
+          data-testid="detail-void-voucher-btn"
+          :disabled="submitting"
+          class="min-h-[44px] md:min-h-0 inline-flex items-center px-3.5 py-1.5 text-xs font-semibold text-red-700 bg-white border border-red-200 hover:bg-red-50 rounded-sm disabled:opacity-50"
+          @click="handleVoidVoucher"
+        >
+          作废
+        </button>
         <RouterLink
           v-if="canApplicantEdit && voucher"
           :to="`/vouchers/${voucher.id}/edit`"
@@ -377,27 +456,62 @@ onUnmounted(() => {
         <div class="space-y-1">
           <h1 class="text-lg font-bold text-slate-900">{{ voucher.title }}</h1>
           <div class="pt-2 flex flex-wrap items-baseline justify-between gap-2">
-            <div>
-              <div class="text-3xl font-extrabold text-brand tabular-nums tracking-tight">
-                ¥{{ formatCentsToYuan(voucher.totalAmountCents) }}
+            <template v-if="voucher.type === 'performance_review'">
+              <div data-testid="detail-perf-hero">
+                <div class="text-3xl font-extrabold text-brand tabular-nums tracking-tight">
+                  {{ String(voucher.formData?.grade || '—') }}级 · {{ voucher.formData?.totalScore ?? '—' }}分
+                </div>
+                <div class="text-sm font-medium text-slate-700 mt-0.5 flex flex-wrap items-center gap-2">
+                  <span>绩效系数 {{ voucher.formData?.performanceCoefficient ?? '—' }}</span>
+                  <span v-if="typeof voucher.formData?.suggestedBonusCents === 'number' && voucher.formData.suggestedBonusCents > 0">
+                    · 参考奖金 ¥{{ formatCentsToYuan(voucher.formData.suggestedBonusCents) }}
+                  </span>
+                  <span class="px-1.5 py-0.5 text-[11px] rounded-sm bg-slate-100 text-slate-600 border border-slate-200">
+                    审批依据 · 不计支出
+                  </span>
+                </div>
               </div>
-              <div class="text-sm font-medium text-slate-700 mt-0.5">
-                大写：{{ voucher.totalAmountUpper }}
+            </template>
+            <template v-else-if="voucher.type === 'salary_adjustment'">
+              <div data-testid="detail-sal-hero">
+                <div class="text-3xl font-extrabold text-brand tabular-nums tracking-tight">
+                  {{ formatSignedYuanDelta(Number(voucher.formData?.deltaMonthlyCents ?? 0)) }}/月
+                </div>
+                <div class="text-sm font-medium text-slate-700 mt-0.5 flex flex-wrap items-center gap-2 tabular-nums">
+                  <span>
+                    ¥{{ formatCentsToYuan(Number(voucher.formData?.beforeMonthlyCents ?? 0)) }} →
+                    ¥{{ formatCentsToYuan(Number(voucher.formData?.afterMonthlyCents ?? 0)) }}
+                  </span>
+                  <span>· 调幅 {{ formatAdjustmentRatio(voucher.formData?.adjustmentRatioPct) }}</span>
+                  <span class="px-1.5 py-0.5 text-[11px] rounded-sm bg-slate-100 text-slate-600 border border-slate-200">
+                    审批依据 · 不计支出
+                  </span>
+                </div>
               </div>
-            </div>
-            <div v-if="voucher.type === 'travel' && travelNetCents !== null" class="text-right">
-              <div
-                class="px-3 py-1.5 rounded-sm border text-xs font-semibold"
-                :class="
-                  isNegativeTravel
-                    ? 'bg-amber-50 border-amber-300 text-amber-900'
-                    : 'bg-brand-light border-sky-200 text-brand'
-                "
-              >
-                {{ isNegativeTravel ? '应退回公司：' : '应补付净额：' }}
-                <span class="tabular-nums">¥{{ formatCentsToYuan(Math.abs(travelNetCents)) }}</span>
+            </template>
+            <template v-else>
+              <div>
+                <div class="text-3xl font-extrabold text-brand tabular-nums tracking-tight">
+                  ¥{{ formatCentsToYuan(voucher.totalAmountCents) }}
+                </div>
+                <div class="text-sm font-medium text-slate-700 mt-0.5">
+                  大写：{{ voucher.totalAmountUpper }}
+                </div>
               </div>
-            </div>
+              <div v-if="voucher.type === 'travel' && travelNetCents !== null" class="text-right">
+                <div
+                  class="px-3 py-1.5 rounded-sm border text-xs font-semibold"
+                  :class="
+                    isNegativeTravel
+                      ? 'bg-amber-50 border-amber-300 text-amber-900'
+                      : 'bg-brand-light border-sky-200 text-brand'
+                  "
+                >
+                  {{ isNegativeTravel ? '应退回公司：' : '应补付净额：' }}
+                  <span class="tabular-nums">¥{{ formatCentsToYuan(Math.abs(travelNetCents)) }}</span>
+                </div>
+              </div>
+            </template>
           </div>
         </div>
 
@@ -466,14 +580,120 @@ onUnmounted(() => {
               <dd class="font-medium text-slate-800 mt-0.5 font-mono">{{ String(voucher.formData?.contractNo).trim() }}</dd>
             </div>
           </template>
-          <template v-if="voucher.type === 'other'">
+          <template v-if="voucher.type === 'payroll'">
+            <div>
+              <dt class="text-slate-500">计薪月份</dt>
+              <dd class="font-medium text-slate-800 mt-0.5 font-mono">
+                {{ String(voucher.formData?.payrollMonth || '—') }}
+              </dd>
+            </div>
+            <div>
+              <dt class="text-slate-500">发薪人数</dt>
+              <dd class="font-medium text-slate-800 mt-0.5 tabular-nums">
+                {{ voucher.formData?.headcount ? `${voucher.formData.headcount} 人` : '—' }}
+              </dd>
+            </div>
+            <div>
+              <dt class="text-slate-500">发放方式</dt>
+              <dd class="font-medium text-slate-800 mt-0.5">
+                {{ formatPayrollPaymentMethod(voucher.formData?.paymentMethod) }}
+              </dd>
+            </div>
+            <div v-if="String(voucher.formData?.payDate ?? '').trim()">
+              <dt class="text-slate-500">计划发薪日期</dt>
+              <dd class="font-medium text-slate-800 mt-0.5 font-mono tabular-nums">
+                {{ String(voucher.formData?.payDate).trim() }}
+              </dd>
+            </div>
             <div v-if="voucher.formData?.handlerName">
-              <dt class="text-slate-500">经办人</dt>
+              <dt class="text-slate-500">制表/经办人</dt>
               <dd class="font-medium text-slate-800 mt-0.5">{{ String(voucher.formData.handlerName) }}</dd>
             </div>
-            <div v-if="String(voucher.formData?.otherCategory ?? '').trim()">
-              <dt class="text-slate-500">事项分类</dt>
-              <dd class="font-medium text-slate-800 mt-0.5">{{ String(voucher.formData?.otherCategory).trim() }}</dd>
+            <div
+              v-if="
+                (typeof voucher.formData?.grossAmountCents === 'number' && voucher.formData.grossAmountCents > 0) ||
+                (typeof voucher.formData?.socialSecurityCents === 'number' && voucher.formData.socialSecurityCents > 0) ||
+                (typeof voucher.formData?.taxCents === 'number' && voucher.formData.taxCents > 0) ||
+                (typeof voucher.formData?.otherDeductionCents === 'number' && voucher.formData.otherDeductionCents > 0)
+              "
+              data-testid="detail-payroll-breakdown"
+              class="col-span-2 sm:col-span-3 p-2.5 rounded-sm bg-slate-50 border border-surface-border flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-700"
+            >
+              <span v-if="typeof voucher.formData?.grossAmountCents === 'number' && voucher.formData.grossAmountCents > 0">
+                应发合计：<strong class="tabular-nums text-slate-900">¥{{ formatCentsToYuan(voucher.formData.grossAmountCents) }}</strong>
+              </span>
+              <span v-if="typeof voucher.formData?.socialSecurityCents === 'number' && voucher.formData.socialSecurityCents > 0">
+                社保公积金代扣：<strong class="tabular-nums text-slate-900">¥{{ formatCentsToYuan(voucher.formData.socialSecurityCents) }}</strong>
+              </span>
+              <span v-if="typeof voucher.formData?.taxCents === 'number' && voucher.formData.taxCents > 0">
+                个税代扣：<strong class="tabular-nums text-slate-900">¥{{ formatCentsToYuan(voucher.formData.taxCents) }}</strong>
+              </span>
+              <span v-if="typeof voucher.formData?.otherDeductionCents === 'number' && voucher.formData.otherDeductionCents > 0">
+                其他扣款：<strong class="tabular-nums text-slate-900">¥{{ formatCentsToYuan(voucher.formData.otherDeductionCents) }}</strong>
+              </span>
+              <span>
+                实发总额：<strong class="tabular-nums text-brand">¥{{ formatCentsToYuan(voucher.totalAmountCents) }}</strong>
+              </span>
+            </div>
+          </template>
+          <template v-if="voucher.type === 'performance_review'">
+            <div>
+              <dt class="text-slate-500">被考核人</dt>
+              <dd class="font-semibold text-slate-900 mt-0.5">{{ String(voucher.formData?.employeeName || '—') }}</dd>
+            </div>
+            <div>
+              <dt class="text-slate-500">岗位/职级</dt>
+              <dd class="font-medium text-slate-800 mt-0.5">{{ String(voucher.formData?.employeePosition || '—') }}</dd>
+            </div>
+            <div>
+              <dt class="text-slate-500">考核周期</dt>
+              <dd class="font-medium text-slate-800 mt-0.5">{{ formatPerformanceCycle(voucher.formData?.cycleType) }}</dd>
+            </div>
+            <div>
+              <dt class="text-slate-500">考核期间</dt>
+              <dd class="font-medium text-slate-800 mt-0.5 font-mono">{{ String(voucher.formData?.reviewPeriod || '—') }}</dd>
+            </div>
+            <div>
+              <dt class="text-slate-500">考核评价人</dt>
+              <dd class="font-medium text-slate-800 mt-0.5">{{ String(voucher.formData?.evaluatorName || '—') }}</dd>
+            </div>
+            <div>
+              <dt class="text-slate-500">制表/经办人</dt>
+              <dd class="font-medium text-slate-800 mt-0.5">{{ String(voucher.formData?.handlerName || voucher.applicantName || '—') }}</dd>
+            </div>
+            <div v-if="String(voucher.formData?.evaluationSummary ?? '').trim()" class="col-span-2 sm:col-span-3">
+              <dt class="text-slate-500">综合评语</dt>
+              <dd class="font-medium text-slate-800 mt-0.5">{{ String(voucher.formData?.evaluationSummary).trim() }}</dd>
+            </div>
+          </template>
+          <template v-if="voucher.type === 'salary_adjustment'">
+            <div>
+              <dt class="text-slate-500">员工姓名</dt>
+              <dd class="font-semibold text-slate-900 mt-0.5">{{ String(voucher.formData?.employeeName || '—') }}</dd>
+            </div>
+            <div>
+              <dt class="text-slate-500">调薪类型</dt>
+              <dd class="font-medium text-slate-800 mt-0.5">{{ formatSalaryAdjustmentType(voucher.formData?.adjustmentType) }}</dd>
+            </div>
+            <div>
+              <dt class="text-slate-500">生效月份</dt>
+              <dd class="font-medium text-slate-800 mt-0.5 font-mono">{{ String(voucher.formData?.effectiveMonth || '—') }}</dd>
+            </div>
+            <div>
+              <dt class="text-slate-500">现岗/职级</dt>
+              <dd class="font-medium text-slate-800 mt-0.5">{{ String(voucher.formData?.employeePosition || '—') }}</dd>
+            </div>
+            <div>
+              <dt class="text-slate-500">调整后岗位/职级</dt>
+              <dd class="font-medium text-slate-800 mt-0.5">{{ String(voucher.formData?.newPosition || '—') }}</dd>
+            </div>
+            <div>
+              <dt class="text-slate-500">制表/经办人</dt>
+              <dd class="font-medium text-slate-800 mt-0.5">{{ String(voucher.formData?.handlerName || voucher.applicantName || '—') }}</dd>
+            </div>
+            <div v-if="String(voucher.formData?.adjustmentReason ?? '').trim()" class="col-span-2 sm:col-span-3">
+              <dt class="text-slate-500">调薪依据与说明</dt>
+              <dd class="font-medium text-slate-800 mt-0.5">{{ String(voucher.formData?.adjustmentReason).trim() }}</dd>
             </div>
           </template>
           <div v-if="String(voucher.formData?.remark ?? '').trim()" class="col-span-2 sm:col-span-3">
@@ -522,7 +742,15 @@ onUnmounted(() => {
       <!-- Collapsible Line Items -->
       <details open class="bg-white border border-surface-border rounded p-4">
         <summary class="cursor-pointer text-sm font-semibold text-slate-900 select-none">
-          费用明细（{{ voucher.items?.length ?? 0 }} 项）
+          {{
+            voucher.type === 'payroll'
+              ? '薪资发放明细'
+              : voucher.type === 'performance_review'
+                ? '考核指标明细'
+                : voucher.type === 'salary_adjustment'
+                  ? '薪资构成调整明细'
+                  : '费用明细'
+          }}（{{ voucher.items?.length ?? 0 }} 项）
         </summary>
         <ul class="mt-3 divide-y divide-slate-100">
           <li
@@ -531,15 +759,48 @@ onUnmounted(() => {
             class="py-2.5 flex items-start justify-between gap-3 text-xs"
           >
             <div class="space-y-0.5 min-w-0">
-              <div class="flex items-center gap-2">
+              <div class="flex flex-wrap items-center gap-2">
                 <span class="px-1.5 py-0.5 rounded-sm bg-slate-100 text-slate-700 font-medium">
                   {{ item.category }}
+                </span>
+                <span
+                  v-if="voucher.type === 'payroll' && item.quantity"
+                  class="px-1.5 py-0.5 rounded-sm bg-brand-light text-brand font-medium tabular-nums"
+                >
+                  {{ item.quantity }} 人
+                </span>
+                <span
+                  v-else-if="voucher.type === 'performance_review'"
+                  class="px-1.5 py-0.5 rounded-sm bg-brand-light text-brand font-medium tabular-nums"
+                >
+                  权重 {{ item.extra?.weightPct ?? item.quantity ?? '—' }}%
                 </span>
                 <span class="text-slate-500 tabular-nums">{{ item.itemDate }}</span>
               </div>
               <p class="text-slate-900 font-medium">{{ item.description }}</p>
+              <p v-if="voucher.type === 'salary_adjustment'" class="text-[11px] text-slate-500 tabular-nums">
+                调薪前 ¥{{ formatCentsToYuan(Number(item.extra?.beforeCents ?? 0)) }} →
+                调薪后 ¥{{ formatCentsToYuan(Number(item.extra?.afterCents ?? item.amountCents)) }}
+              </p>
             </div>
-            <span class="font-bold text-slate-900 tabular-nums shrink-0">
+            <span
+              v-if="voucher.type === 'performance_review'"
+              class="font-bold text-slate-900 tabular-nums shrink-0"
+            >
+              {{ item.extra?.score ?? '—' }} 分
+            </span>
+            <span
+              v-else-if="voucher.type === 'salary_adjustment'"
+              class="font-bold text-brand tabular-nums shrink-0"
+            >
+              {{
+                formatSignedYuanDelta(
+                  Number(item.extra?.afterCents ?? item.amountCents) -
+                    Number(item.extra?.beforeCents ?? 0),
+                )
+              }}
+            </span>
+            <span v-else class="font-bold text-slate-900 tabular-nums shrink-0">
               ¥{{ formatCentsToYuan(item.amountCents) }}
             </span>
           </li>
@@ -552,7 +813,15 @@ onUnmounted(() => {
       <section class="bg-white border border-surface-border rounded p-4 space-y-3">
         <div class="flex items-center justify-between gap-2">
           <h2 class="text-sm font-semibold text-slate-900">
-            发票与凭证附件（{{ voucher.attachments?.length ?? 0 }}）
+            {{
+              voucher.type === 'payroll'
+                ? '工资明细表与凭证附件'
+                : voucher.type === 'performance_review'
+                  ? '考核佐证材料与附件'
+                  : voucher.type === 'salary_adjustment'
+                    ? '调薪审批依据与附件'
+                    : '发票与凭证附件'
+            }}（{{ voucher.attachments?.length ?? 0 }}）
           </h2>
           <button
             v-if="(voucher.attachments?.length ?? 0) > 0"

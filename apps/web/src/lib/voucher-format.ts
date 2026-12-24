@@ -2,6 +2,7 @@ import {
   MIN_ALLOWED_DATE,
   computeTravelNetPayable,
   formatCentsToYuan,
+  isNonExpenditureVoucherType,
   type ApprovalAction,
   type VoucherDTO,
   type VoucherStatus,
@@ -13,7 +14,9 @@ export const VOUCHER_TYPE_LABELS: Record<VoucherType, string> = {
   travel: '差旅报销',
   payment: '借款/付款',
   corporate_transfer: '对公转账',
-  other: '其他',
+  payroll: '工资单',
+  performance_review: '绩效考核',
+  salary_adjustment: '薪资调整',
 };
 
 export const VOUCHER_TYPE_FULL_LABELS: Record<VoucherType, string> = {
@@ -21,8 +24,106 @@ export const VOUCHER_TYPE_FULL_LABELS: Record<VoucherType, string> = {
   travel: '差旅费报销单',
   payment: '借款/付款申请单',
   corporate_transfer: '对公转账申请单',
-  other: '其他事项申请单',
+  payroll: '工资发放审批单',
+  performance_review: '绩效考核审批单',
+  salary_adjustment: '薪资调整审批单',
 };
+
+export const PERFORMANCE_CYCLE_LABELS: Record<string, string> = {
+  monthly: '月度考核',
+  quarterly: '季度考核',
+  semi_annual: '半年度考核',
+  annual: '年度考核',
+};
+
+export const SALARY_ADJUSTMENT_TYPE_LABELS: Record<string, string> = {
+  probation: '转正调薪',
+  promotion: '晋升调薪',
+  annual_review: '年度普调',
+  special: '专项调整',
+  demotion: '降职/岗位调整',
+};
+
+export function formatPerformanceCycle(raw: unknown): string {
+  const key = String(raw ?? '').trim();
+  return PERFORMANCE_CYCLE_LABELS[key] ?? (key || '季度考核');
+}
+
+export function formatSalaryAdjustmentType(raw: unknown): string {
+  const key = String(raw ?? '').trim();
+  return SALARY_ADJUSTMENT_TYPE_LABELS[key] ?? (key || '薪资调整');
+}
+
+export function formatSignedYuanDelta(deltaCents: number): string {
+  if (deltaCents > 0) return `+¥${formatCentsToYuan(deltaCents)}`;
+  if (deltaCents < 0) return `-¥${formatCentsToYuan(Math.abs(deltaCents))}`;
+  return '¥0.00';
+}
+
+export function formatAdjustmentRatio(ratioPct: unknown): string {
+  if (typeof ratioPct !== 'number' || !Number.isFinite(ratioPct)) {
+    return '—';
+  }
+  return `${ratioPct > 0 ? '+' : ''}${ratioPct}%`;
+}
+
+export interface VoucherAmountCell {
+  primary: string;
+  secondary?: string;
+  isNonExpenditure: boolean;
+}
+
+/**
+ * Formats a voucher's primary summary figure for tables, cards, and lists.
+ * Non-expenditure HR approval forms show domain metrics instead of `¥0.00`.
+ */
+export function formatVoucherAmountCell(voucher: VoucherDTO): VoucherAmountCell {
+  const fd = voucher.formData ?? {};
+  if (voucher.type === 'performance_review') {
+    const grade = String(fd['grade'] ?? '').trim();
+    const score =
+      typeof fd['totalScore'] === 'number' && Number.isFinite(fd['totalScore'])
+        ? `${fd['totalScore']}分`
+        : '';
+    const primaryParts = [grade ? `${grade}级` : '', score].filter(Boolean);
+    const bonusCents =
+      typeof fd['suggestedBonusCents'] === 'number' &&
+      Number.isInteger(fd['suggestedBonusCents']) &&
+      fd['suggestedBonusCents'] > 0
+        ? fd['suggestedBonusCents']
+        : 0;
+    return {
+      primary: primaryParts.length > 0 ? primaryParts.join(' · ') : '绩效考核',
+      secondary: bonusCents > 0 ? `参考 ¥${formatCentsToYuan(bonusCents)} · 不计支出` : '不计支出',
+      isNonExpenditure: true,
+    };
+  }
+  if (voucher.type === 'salary_adjustment') {
+    const beforeCents =
+      typeof fd['beforeMonthlyCents'] === 'number' ? fd['beforeMonthlyCents'] : 0;
+    const afterCents =
+      typeof fd['afterMonthlyCents'] === 'number' ? fd['afterMonthlyCents'] : 0;
+    const deltaCents =
+      typeof fd['deltaMonthlyCents'] === 'number'
+        ? fd['deltaMonthlyCents']
+        : afterCents - beforeCents;
+    return {
+      primary: `${formatSignedYuanDelta(deltaCents)}/月`,
+      secondary: `¥${formatCentsToYuan(beforeCents)}→¥${formatCentsToYuan(afterCents)} · 不计支出`,
+      isNonExpenditure: true,
+    };
+  }
+  return {
+    primary: formatCentsToYuan(voucher.totalAmountCents),
+    isNonExpenditure: isNonExpenditureVoucherType(voucher.type),
+  };
+}
+
+export function formatPayrollPaymentMethod(raw: unknown): string {
+  if (raw === 'online_banking') return '网银转账';
+  if (raw === 'cash') return '现金发放';
+  return '银行代发';
+}
 
 export const VOUCHER_STATUS_LABELS: Record<VoucherStatus, string> = {
   draft: '草稿',
@@ -46,6 +147,7 @@ export const VOUCHER_STATUS_BADGE_CLASS: Record<VoucherStatus, string> = {
 
 export const APPROVAL_ACTION_LABELS: Record<ApprovalAction, string> = {
   submit: '提交审批',
+  withdraw: '撤回为草稿',
   finance_approve: '财务通过',
   finance_reject: '财务驳回',
   boss_sign: '老板签批',

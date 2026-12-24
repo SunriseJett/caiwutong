@@ -5,7 +5,9 @@ describe('canTransition', () => {
   it('allows valid voucher lifecycle transitions', () => {
     expect(canTransition('draft', 'pending_finance')).toBe(true);
     expect(canTransition('pending_finance', 'pending_boss')).toBe(true);
+    expect(canTransition('pending_finance', 'draft')).toBe(true);
     expect(canTransition('pending_boss', 'approved')).toBe(true);
+    expect(canTransition('pending_boss', 'draft')).toBe(true);
     expect(canTransition('pending_finance', 'rejected')).toBe(true);
     expect(canTransition('pending_boss', 'rejected')).toBe(true);
     expect(canTransition('rejected', 'pending_finance')).toBe(true);
@@ -16,9 +18,12 @@ describe('canTransition', () => {
   it('rejects invalid voucher lifecycle transitions', () => {
     expect(canTransition('draft', 'approved')).toBe(false);
     expect(canTransition('approved', 'paid')).toBe(false);
+    expect(canTransition('approved', 'draft')).toBe(false);
     expect(canTransition('paid', 'rejected')).toBe(false);
+    expect(canTransition('paid', 'draft')).toBe(false);
     expect(canTransition('approved', 'pending_finance')).toBe(false);
     expect(canTransition('voided', 'pending_finance')).toBe(false);
+    expect(canTransition('voided', 'draft')).toBe(false);
     expect(canTransition('pending_finance', 'approved')).toBe(false);
   });
 });

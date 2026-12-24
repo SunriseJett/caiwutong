@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount } from '@vue/test-utils';
+import { createMemoryHistory, createRouter } from 'vue-router';
 import type { UserDTO, VoucherDTO } from '@caiwutong/shared';
 
 const capacitorState = {
@@ -29,6 +30,8 @@ vi.mock('@capacitor/preferences', () => ({
 
 import { apiFetchRaw, resetApiStateForTest } from '../lib/api';
 import { resetAuthStoreForTest, useAuthStore } from '../lib/auth-store';
+import DatePicker from '../components/DatePicker.vue';
+import DateTimePicker from '../components/DateTimePicker.vue';
 import InvoiceViewer from '../components/InvoiceViewer.vue';
 import PrintPreviewModal from '../components/PrintPreviewModal.vue';
 import VoucherDrawer from '../components/VoucherDrawer.vue';
@@ -1160,20 +1163,20 @@ describe('Finance workbench, InvoiceViewer, PrintPreviewModal, VoucherDrawer, an
     const bossInput = wrapper.get<HTMLInputElement>('[data-testid="print-boss-time-input"]');
     const resetBtn = wrapper.get<HTMLButtonElement>('[data-testid="print-reset-times-btn"]');
 
-    expect(finInput.element.value).toBe('2026-12-18T10:00');
-    expect(bossInput.element.value).toBe('2026-12-18T14:00');
+    expect(finInput.element.value).toBe('2026-12-18 10:00');
+    expect(bossInput.element.value).toBe('2026-12-18 14:00');
     expect(resetBtn.element.disabled).toBe(true);
 
     // Reject future timestamp client-side and disable export button
-    await finInput.setValue('2099-01-01T10:00');
+    await finInput.setValue('2099-01-01 10:00');
     await flushPromises();
     expect(wrapper.text()).toContain('不能晚于当前时间');
     expect(wrapper.get<HTMLButtonElement>('[data-testid="export-voucher-pdf-btn"]').element.disabled).toBe(true);
 
-    // Set valid override timestamps -> sent in export-pdf body and debounced preview
+    // Set valid override timestamps via text input -> sent in export-pdf body and debounced preview
     vi.useFakeTimers();
-    await finInput.setValue('2026-12-18T09:30');
-    await bossInput.setValue('2026-12-18T15:45');
+    await finInput.setValue('2026-12-18 09:30');
+    await bossInput.setValue('2026-12-18 15:45');
     await vi.advanceTimersByTimeAsync(300);
     vi.useRealTimers();
     await flushPromises();
@@ -1183,27 +1186,48 @@ describe('Finance workbench, InvoiceViewer, PrintPreviewModal, VoucherDrawer, an
     expect(wrapper.get<HTMLButtonElement>('[data-testid="export-merged-pdf-btn"]').element.disabled).toBe(false);
     expect(wrapper.get<HTMLButtonElement>('[data-testid="direct-print-btn"]').element.disabled).toBe(false);
 
-    // Simulate temporary DOM badInput -> recovers cleanly when valid value returns
-    const origValidity = Object.getOwnPropertyDescriptor(finInput.element, 'validity');
-    Object.defineProperty(finInput.element, 'validity', {
-      configurable: true,
-      get: () => ({ badInput: true }),
-    });
-    await finInput.trigger('input');
+    // Unparseable text input shows validation error and recovers cleanly when valid value returns
+    await finInput.setValue('not-a-date');
     await flushPromises();
     expect(wrapper.get<HTMLButtonElement>('[data-testid="export-voucher-pdf-btn"]').element.disabled).toBe(true);
-    Object.defineProperty(finInput.element, 'validity', {
-      configurable: true,
-      get: () => ({ badInput: false }),
-    });
-    await finInput.trigger('input');
+    await finInput.setValue('2026-12-18 09:30');
     await flushPromises();
-    if (origValidity) {
-      Object.defineProperty(finInput.element, 'validity', origValidity);
-    } else {
-      delete (finInput.element as unknown as { validity?: unknown }).validity;
-    }
     expect(wrapper.get<HTMLButtonElement>('[data-testid="export-voucher-pdf-btn"]').element.disabled).toBe(false);
+
+    // Open embedded DateTimePicker popover: picking day/wheel updates draft only until confirm
+    const previewCountBeforeOpen = fetchSpy.mock.calls.filter(([u]) =>
+      String(u).includes('/print-preview'),
+    ).length;
+    await wrapper.get('[data-testid="print-finance-time-input-toggle"]').trigger('click');
+    await flushPromises();
+    const popover = wrapper.get('[data-testid="print-finance-time-input-popover"]');
+    expect(popover.exists()).toBe(true);
+    expect(popover.get('[data-date="2026-12-18"]').attributes('data-selected')).toBe('true');
+    await popover.get('[data-date="2026-12-17"]').trigger('click');
+    // Current time is 09:30 -> step hour +1 (10) and minute -1 (29)
+    await popover.get('[data-testid="dtp-hour-next"]').trigger('click');
+    await popover.get('[data-testid="dtp-minute-prev"]').trigger('click');
+    await flushPromises();
+    // Before confirm: trigger input value and preview call count are untouched
+    expect(finInput.element.value).toBe('2026-12-18 09:30');
+    expect(popover.get('[data-testid="dtp-hour-current"]').text()).toBe('10');
+    expect(popover.get('[data-testid="dtp-minute-current"]').text()).toBe('29');
+    expect(
+      fetchSpy.mock.calls.filter(([u]) => String(u).includes('/print-preview')).length,
+    ).toBe(previewCountBeforeOpen);
+
+    // Click confirm -> commits value once and closes popover
+    await popover.get('[data-testid="dtp-confirm-btn"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.find('[data-testid="print-finance-time-input-popover"]').exists()).toBe(false);
+    expect(finInput.element.value).toBe('2026-12-17 10:29');
+
+    // Wait for debounce to flush updated preview URL
+    vi.useFakeTimers();
+    await finInput.setValue('2026-12-18 09:30');
+    await vi.advanceTimersByTimeAsync(300);
+    vi.useRealTimers();
+    await flushPromises();
 
     const previewUrls = fetchSpy.mock.calls
       .map(([u]) => String(u))
@@ -1225,8 +1249,8 @@ describe('Finance workbench, InvoiceViewer, PrintPreviewModal, VoucherDrawer, an
     expect(resetBtn.element.disabled).toBe(false);
     await resetBtn.trigger('click');
     await flushPromises();
-    expect(finInput.element.value).toBe('2026-12-18T10:00');
-    expect(bossInput.element.value).toBe('2026-12-18T14:00');
+    expect(finInput.element.value).toBe('2026-12-18 10:00');
+    expect(bossInput.element.value).toBe('2026-12-18 14:00');
     const latestPreviewUrl = fetchSpy.mock.calls
       .map(([u]) => String(u))
       .filter((u) => u.includes('/print-preview'))
@@ -1363,5 +1387,445 @@ describe('Finance workbench, InvoiceViewer, PrintPreviewModal, VoucherDrawer, an
     expect(exportUrl).not.toContain('pageSize=');
 
     wrapper.unmount();
+  });
+
+  it('DateTimePicker disables out-of-range dates/times, clamps time on max date, and closes on Escape', async () => {
+    const onParentEsc = vi.fn();
+    const wrapper = mount(DateTimePicker, {
+      props: {
+        modelValue: '2026-12-20T22:30',
+        min: '2026-12-05T08:15',
+        max: '2026-12-21T14:20',
+        testId: 'dtp-test',
+      },
+      attrs: {
+        onKeydown: (e: KeyboardEvent) => {
+          if (e.key === 'Escape') onParentEsc();
+        },
+      },
+    });
+
+    await wrapper.get('[data-testid="dtp-test-toggle"]').trigger('click');
+    await flushPromises();
+    const popover = wrapper.get('[data-testid="dtp-test-popover"]');
+
+    // Before min and after max days are disabled
+    expect((popover.get('[data-date="2026-12-04"]').element as HTMLButtonElement).disabled).toBe(true);
+    expect((popover.get('[data-date="2026-12-22"]').element as HTMLButtonElement).disabled).toBe(true);
+    expect((popover.get('[data-date="2026-12-21"]').element as HTMLButtonElement).disabled).toBe(false);
+
+    // Selecting max date clamps 22:30 -> 14:20 in draft without emitting until confirm
+    await popover.get('[data-date="2026-12-21"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined();
+    expect(popover.get('[data-testid="dtp-hour-prev"]').text()).toBe('13');
+    expect(popover.get('[data-testid="dtp-hour-current"]').text()).toBe('14');
+    expect(popover.get('[data-testid="dtp-hour-next"]').text()).toBe('00');
+    expect(popover.get('[data-testid="dtp-minute-prev"]').text()).toBe('19');
+    expect(popover.get('[data-testid="dtp-minute-current"]').text()).toBe('20');
+    expect(popover.get('[data-testid="dtp-minute-next"]').text()).toBe('00');
+
+    // Keyboard ArrowDown wraps hour 14 -> 00 cyclically in draft (still no emit)
+    await popover.get('[data-testid="dtp-hour-wheel"]').trigger('keydown', { key: 'ArrowDown' });
+    expect(popover.get('[data-testid="dtp-hour-current"]').text()).toBe('00');
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined();
+
+    // Mouse wheel up wraps minute 20 -> 19 in draft (still no emit)
+    await popover.get('[data-testid="dtp-minute-wheel"]').trigger('wheel', { deltaY: -24 });
+    expect(popover.get('[data-testid="dtp-minute-current"]').text()).toBe('19');
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined();
+
+    // Escape closes the popover without bubbling and discards uncommitted draft
+    await popover.trigger('keydown', { key: 'Escape' });
+    await flushPromises();
+    expect(wrapper.find('[data-testid="dtp-test-popover"]').exists()).toBe(false);
+    expect(onParentEsc).not.toHaveBeenCalled();
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined();
+
+    // Reopen, spin hour +1, and confirm -> emits once
+    await wrapper.get('[data-testid="dtp-test-toggle"]').trigger('click');
+    await flushPromises();
+    await wrapper.get('[data-testid="dtp-hour-next"]').trigger('click');
+    await wrapper.get('[data-testid="dtp-confirm-btn"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.emitted('update:modelValue')).toEqual([['2026-12-20T23:30']]);
+
+    // Clear stages clearing until confirm
+    await wrapper.get('[data-testid="dtp-test-toggle"]').trigger('click');
+    await flushPromises();
+    await wrapper.get('[data-testid="dtp-clear-btn"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.emitted('update:modelValue')).toHaveLength(1);
+    await wrapper.get('[data-testid="dtp-confirm-btn"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual(['']);
+
+    wrapper.unmount();
+  });
+
+  it('DatePicker enforces min/max across future years, picks a day and closes, supports today/clear and Escape', async () => {
+    const onParentEsc = vi.fn();
+    const wrapper = mount(DatePicker, {
+      props: {
+        modelValue: '2026-12-18',
+        min: '2026-12-05',
+        max: '2029-12-21',
+        testId: 'dp-test',
+        size: 'sm',
+      },
+      attrs: {
+        onKeydown: (e: KeyboardEvent) => {
+          if (e.key === 'Escape') onParentEsc();
+        },
+      },
+    });
+
+    await wrapper.get('[data-testid="dp-test-toggle"]').trigger('click');
+    await flushPromises();
+    const popover = wrapper.get('[data-testid="dp-test-popover"]');
+
+    // Future year 2029 is selectable in year dropdown (for expected repay dates)
+    const yearOptions = popover.get('[data-testid="dp-year-select"]').findAll('option').map((o) => o.text());
+    expect(yearOptions).toContain('2029年');
+    expect((popover.get('[data-date="2026-12-04"]').element as HTMLButtonElement).disabled).toBe(true);
+    expect((popover.get('[data-date="2026-12-19"]').element as HTMLButtonElement).disabled).toBe(false);
+
+    // Clicking a valid day emits value and closes popover immediately
+    await popover.get('[data-date="2026-12-19"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual(['2026-12-19']);
+    expect(wrapper.find('[data-testid="dp-test-popover"]').exists()).toBe(false);
+
+    // Escape closes without bubbling
+    await wrapper.get('[data-testid="dp-test-toggle"]').trigger('click');
+    await flushPromises();
+    await wrapper.get('[data-testid="dp-test-popover"]').trigger('keydown', { key: 'Escape' });
+    await flushPromises();
+    expect(wrapper.find('[data-testid="dp-test-popover"]').exists()).toBe(false);
+    expect(onParentEsc).not.toHaveBeenCalled();
+
+    // Clear resets value to empty string and closes
+    await wrapper.get('[data-testid="dp-test-toggle"]').trigger('click');
+    await flushPromises();
+    await wrapper.get('[data-testid="dp-clear-btn"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual(['']);
+    expect(wrapper.find('[data-testid="dp-test-popover"]').exists()).toBe(false);
+
+    wrapper.unmount();
+  });
+
+  it('VoucherDrawer lets finance applicant withdraw, edit, or void own pending voucher while hiding for others', async () => {
+    const auth = useAuthStore();
+    const finUser = makeFinanceUser();
+    auth.user.value = finUser;
+
+    let ownVoucher = makeVoucher({
+      id: 'v-fin-own-1',
+      voucherNo: 'FY-20261221-088',
+      applicantId: finUser.id,
+      status: 'pending_finance',
+      version: 2,
+    });
+    const otherVoucher = makeVoucher({
+      id: 'v-other-1',
+      voucherNo: 'FY-20261221-089',
+      applicantId: 'u-someone-else',
+      status: 'pending_finance',
+      version: 2,
+    });
+    const calls: string[] = [];
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      calls.push(`${method} ${url}`);
+      if (url === '/api/vouchers/v-fin-own-1' && method === 'GET') {
+        return jsonResponse({ voucher: ownVoucher });
+      }
+      if (url === '/api/vouchers/v-other-1' && method === 'GET') {
+        return jsonResponse({ voucher: otherVoucher });
+      }
+      if (url === '/api/vouchers/v-fin-own-1/withdraw' && method === 'POST') {
+        ownVoucher = { ...ownVoucher, status: 'draft', version: ownVoucher.version + 1 };
+        return jsonResponse({ voucher: ownVoucher });
+      }
+      if (url === '/api/vouchers/v-fin-own-1/void' && method === 'POST') {
+        ownVoucher = { ...ownVoucher, status: 'voided', version: ownVoucher.version + 1 };
+        return jsonResponse({ voucher: ownVoucher });
+      }
+      return jsonResponse({}, 404);
+    }) as typeof fetch;
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/finance', component: { template: '<div />' } },
+        { path: '/vouchers/:id/edit', component: { template: '<div />' } },
+      ],
+    });
+    await router.push('/finance');
+    await router.isReady();
+
+    // Own pending voucher -> shows withdraw button, transitions to draft -> edit + void -> voided
+    const ownWrap = mount(VoucherDrawer, {
+      props: { open: true, voucherId: ownVoucher.id, initialVoucher: ownVoucher },
+      global: { plugins: [router] },
+    });
+    await flushPromises();
+    expect(ownWrap.find('[data-testid="drawer-applicant-actions"]').exists()).toBe(true);
+    expect(ownWrap.find('[data-testid="drawer-withdraw-btn"]').exists()).toBe(true);
+    expect(ownWrap.find('[data-testid="drawer-edit-btn"]').exists()).toBe(false);
+
+    await ownWrap.get('[data-testid="drawer-withdraw-btn"]').trigger('click');
+    await flushPromises();
+    expect(calls).toContain('POST /api/vouchers/v-fin-own-1/withdraw');
+    expect(ownWrap.emitted('updated')?.length).toBeGreaterThanOrEqual(1);
+    expect(ownWrap.find('[data-testid="drawer-withdraw-btn"]').exists()).toBe(false);
+    expect(ownWrap.get('[data-testid="drawer-edit-btn"]').attributes('href')).toBe(
+      '/vouchers/v-fin-own-1/edit',
+    );
+    expect(ownWrap.find('[data-testid="drawer-void-btn"]').exists()).toBe(true);
+
+    await ownWrap.get('[data-testid="drawer-void-btn"]').trigger('click');
+    await flushPromises();
+    expect(calls).toContain('POST /api/vouchers/v-fin-own-1/void');
+    expect(ownWrap.find('[data-testid="drawer-applicant-actions"]').exists()).toBe(false);
+    ownWrap.unmount();
+
+    // Someone else's voucher -> hides applicant actions card
+    const otherWrap = mount(VoucherDrawer, {
+      props: { open: true, voucherId: otherVoucher.id, initialVoucher: otherVoucher },
+      global: { plugins: [router] },
+    });
+    await flushPromises();
+    expect(otherWrap.find('[data-testid="drawer-applicant-actions"]').exists()).toBe(false);
+    otherWrap.unmount();
+  });
+
+  it('renders payroll metadata, breakdown summary, and headcount column inside VoucherDrawer', async () => {
+    const payrollVoucher = makeVoucher({
+      id: 'v-payroll-drawer-1',
+      voucherNo: 'GZ-20261224-001',
+      type: 'payroll',
+      status: 'pending_finance',
+      title: '2026年11月全员月度工资发放审批',
+      totalAmountCents: 25900000,
+      totalAmountUpper: '贰拾伍万玖仟元整',
+      formData: {
+        payrollMonth: '2026-11',
+        headcount: 25,
+        paymentMethod: 'bank_transfer',
+        payDate: '2026-12-20',
+        grossAmountCents: 28500000,
+        socialSecurityCents: 2150000,
+        taxCents: 450000,
+        otherDeductionCents: 0,
+        handlerName: '张敏',
+        remark: '含11月绩效奖金',
+      },
+      items: [
+        {
+          id: 'item-pr-1',
+          sortOrder: 0,
+          category: '月度工资',
+          description: '研发部工资',
+          itemDate: '2026-11-30',
+          quantity: 15,
+          amountCents: 18000000,
+        },
+        {
+          id: 'item-pr-2',
+          sortOrder: 1,
+          category: '月度工资',
+          description: '综合部工资',
+          itemDate: '2026-11-30',
+          quantity: 10,
+          amountCents: 7900000,
+        },
+      ],
+    });
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/vouchers/v-payroll-drawer-1') {
+        return jsonResponse({ voucher: payrollVoucher });
+      }
+      return jsonResponse({}, 404);
+    }) as typeof fetch;
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/finance', component: { template: '<div />' } },
+        { path: '/vouchers/:id/edit', component: { template: '<div />' } },
+      ],
+    });
+    await router.push('/finance');
+    await router.isReady();
+
+    const wrapper = mount(VoucherDrawer, {
+      props: { open: true, voucherId: payrollVoucher.id, initialVoucher: payrollVoucher },
+      global: { plugins: [router] },
+    });
+    await flushPromises();
+
+    const text = wrapper.text();
+    expect(text).toContain('工资发放审批单');
+    expect(text).toContain('2026-11');
+    expect(text).toContain('25 人');
+    expect(text).toContain('银行代发');
+    expect(text).toContain('2026-12-20');
+    expect(text).toContain('应发合计');
+    expect(text).toContain('285,000.00');
+    expect(text).toContain('社保公积金代扣');
+    expect(text).toContain('21,500.00');
+    expect(text).toContain('个税代扣');
+    expect(text).toContain('4,500.00');
+    expect(text).toContain('薪资发放明细（2 项）');
+    expect(text).toContain('部门/薪资项');
+    expect(text).toContain('15 人');
+    expect(text).toContain('10 人');
+    wrapper.unmount();
+  });
+
+  it('renders performance_review and salary_adjustment in FinanceWorkbenchView, LedgerView, and VoucherDrawer', async () => {
+    const auth = useAuthStore();
+    auth.user.value = makeFinanceUser();
+    auth.initialized.value = true;
+
+    const perfVoucher = makeVoucher({
+      id: 'v-perf-wb-1',
+      voucherNo: 'JX-20261224-001',
+      type: 'performance_review',
+      status: 'pending_finance',
+      title: '2026年Q4陈明绩效考核',
+      totalAmountCents: 0,
+      totalAmountUpper: '零元整',
+      formData: {
+        employeeName: '陈明',
+        employeePosition: '高级工程师',
+        cycleType: 'quarterly',
+        reviewPeriod: '2026-Q4',
+        totalScore: 92.4,
+        grade: 'A',
+        performanceCoefficient: 1.15,
+        suggestedBonusCents: 500000,
+        evaluatorName: '李总监',
+        evaluationSummary: '整体优秀',
+        handlerName: '张敏',
+      },
+      items: [
+        {
+          id: 'item-p-1',
+          sortOrder: 0,
+          category: '核心业绩',
+          description: '完成年度版本',
+          itemDate: '2026-12-24',
+          quantity: 100,
+          amountCents: 0,
+          extra: { weightPct: 100, score: 92.4 },
+        },
+      ],
+    });
+
+    const salVoucher = makeVoucher({
+      id: 'v-sal-wb-1',
+      voucherNo: 'TX-20261224-001',
+      type: 'salary_adjustment',
+      status: 'pending_finance',
+      title: '陈明晋升调薪审批',
+      totalAmountCents: 0,
+      totalAmountUpper: '零元整',
+      formData: {
+        employeeName: '陈明',
+        employeePosition: '工程师',
+        newPosition: '技术主管',
+        adjustmentType: 'promotion',
+        effectiveMonth: '2027-01',
+        beforeMonthlyCents: 800000,
+        afterMonthlyCents: 1200000,
+        deltaMonthlyCents: 400000,
+        adjustmentRatioPct: 50,
+        adjustmentReason: '连续两季度A级',
+        handlerName: '张敏',
+      },
+      items: [
+        {
+          id: 'item-s-1',
+          sortOrder: 0,
+          category: '基本工资',
+          description: '晋升调档',
+          itemDate: '2026-12-24',
+          amountCents: 1200000,
+          extra: { beforeCents: 800000, afterCents: 1200000, deltaCents: 400000 },
+        },
+      ],
+    });
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.startsWith('/api/vouchers?')) {
+        return jsonResponse({
+          items: [perfVoucher, salVoucher],
+          total: 2,
+          totalAmountCents: 0,
+          statusCounts: {
+            draft: 0,
+            pending_finance: 2,
+            pending_boss: 0,
+            approved: 0,
+            paid: 0,
+            rejected: 0,
+            voided: 0,
+          },
+        });
+      }
+      if (url === '/api/vouchers/v-perf-wb-1') return jsonResponse({ voucher: perfVoucher });
+      if (url === '/api/vouchers/v-sal-wb-1') return jsonResponse({ voucher: salVoucher });
+      return jsonResponse({}, 404);
+    }) as typeof fetch;
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/finance', component: { template: '<div />' } },
+        { path: '/ledger', component: { template: '<div />' } },
+        { path: '/vouchers/:id/edit', component: { template: '<div />' } },
+      ],
+    });
+    await router.push('/finance');
+    await router.isReady();
+
+    // Workbench filter + non-expenditure cells + drawer inspection
+    const wb = mount(FinanceWorkbenchView, { global: { plugins: [router] } });
+    await flushPromises();
+    const wbTypes = wb.get('#wb-filter-type').findAll('option').map((o) => o.element.value);
+    expect(wbTypes).toContain('performance_review');
+    expect(wbTypes).toContain('salary_adjustment');
+    expect(wb.text()).toContain('A级 · 92.4分');
+    expect(wb.text()).toContain('+¥4,000.00/月');
+    expect(wb.text()).toContain('不计支出');
+
+    await wb.get('[data-testid="voucher-row-v-perf-wb-1"]').trigger('click');
+    await flushPromises();
+    expect(wb.get('[data-testid="drawer-perf-summary"]').text()).toContain('A级 · 92.4分');
+    expect(wb.text()).toContain('考核指标明细（1 项）');
+
+    await wb.get('[data-testid="voucher-row-v-sal-wb-1"]').trigger('click');
+    await flushPromises();
+    expect(wb.get('[data-testid="drawer-sal-summary"]').text()).toContain('+¥4,000.00/月');
+    expect(wb.text()).toContain('薪资构成调整明细（1 项）');
+    wb.unmount();
+
+    // Ledger filter + non-expenditure note
+    const ledger = mount(LedgerView, { global: { plugins: [router] } });
+    await flushPromises();
+    const ledgerTypes = ledger.get('#ledger-type').findAll('option').map((o) => o.element.value);
+    expect(ledgerTypes).toContain('performance_review');
+    expect(ledgerTypes).toContain('salary_adjustment');
+    expect(ledger.text()).toContain('汇总金额（仅支出）');
+    expect(ledger.text()).toContain('绩效/调薪不计支出');
+    ledger.unmount();
   });
 });

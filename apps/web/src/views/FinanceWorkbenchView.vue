@@ -20,9 +20,10 @@ import {
   type DateRangePreset,
   type VoucherListResponse,
   buildVoucherQueryString,
-  formatYuan,
+  formatVoucherAmountCell,
   resolveDateRangePreset,
 } from '../lib/voucher-format';
+import DatePicker from '../components/DatePicker.vue';
 import PaginationBar from '../components/PaginationBar.vue';
 import VoucherDrawer from '../components/VoucherDrawer.vue';
 
@@ -48,8 +49,6 @@ const filterType = ref<VoucherType | ''>('');
 const filterQuery = ref('');
 const fromDate = ref('');
 const toDate = ref('');
-const fromDateInputRef = ref<HTMLInputElement | null>(null);
-const toDateInputRef = ref<HTMLInputElement | null>(null);
 const minDate = MIN_ALLOWED_DATE;
 const todayDate = ref(getTodayDateString());
 
@@ -78,14 +77,6 @@ function validateFilterDates(): boolean {
   const today = getTodayDateString();
   todayDate.value = today;
 
-  if (fromDateInputRef.value?.validity?.badInput) {
-    errorMsg.value = '发生日期起不是有效的年月日（需为 YYYY-MM-DD）';
-    return false;
-  }
-  if (toDateInputRef.value?.validity?.badInput) {
-    errorMsg.value = '发生日期止不是有效的年月日（需为 YYYY-MM-DD）';
-    return false;
-  }
   const fromTrimmed = fromDate.value.trim();
   const toTrimmed = toDate.value.trim();
   if (fromTrimmed) {
@@ -330,7 +321,7 @@ onUnmounted(() => {
       <div
         role="tablist"
         aria-label="单据状态筛选"
-        class="flex flex-wrap items-center gap-x-1 gap-y-1 border-b border-surface-border pb-1"
+        class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-1.5 bg-slate-100 p-1 rounded"
       >
         <button
           v-for="tab in STATUS_TABS"
@@ -339,21 +330,22 @@ onUnmounted(() => {
           type="button"
           role="tab"
           :aria-selected="activeStatus === tab.key ? 'true' : 'false'"
-          class="shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs transition-colors"
-          :class="
+          class="min-h-[44px] px-2 py-2 text-xs sm:text-sm font-medium rounded-sm transition-colors inline-flex items-center justify-center gap-1 whitespace-nowrap"
+          :class="[
             activeStatus === tab.key
-              ? 'text-brand font-semibold'
-              : 'text-slate-600 hover:text-slate-900'
-          "
+              ? 'bg-white text-brand shadow-sm font-semibold'
+              : 'text-slate-600 hover:text-slate-900',
+            tab.key === '' ? 'col-span-2 sm:col-span-2 lg:col-span-1' : '',
+          ]"
           @click="selectStatusTab(tab.key)"
         >
           <span>{{ tab.label }}</span>
           <span
-            class="px-1.5 py-0.2 text-[11px] rounded-sm tabular-nums"
+            class="px-1.5 py-0.5 text-[10px] leading-none rounded-sm tabular-nums"
             :class="
               activeStatus === tab.key
-                ? 'bg-brand-light text-brand'
-                : 'bg-slate-100 text-slate-600'
+                ? 'bg-brand/10 text-brand'
+                : 'bg-slate-200/80 text-slate-600'
             "
           >
             {{ tabCount(tab.key) }}
@@ -378,7 +370,9 @@ onUnmounted(() => {
             <option value="travel">差旅报销</option>
             <option value="payment">借款/付款</option>
             <option value="corporate_transfer">对公转账</option>
-            <option value="other">其他</option>
+            <option value="payroll">工资单</option>
+            <option value="performance_review">绩效考核</option>
+            <option value="salary_adjustment">薪资调整</option>
           </select>
         </div>
 
@@ -396,27 +390,27 @@ onUnmounted(() => {
 
         <div class="lg:col-span-2">
           <label for="wb-from-date" class="block text-[11px] text-slate-600 mb-1">发生日期起</label>
-          <input
-            id="wb-from-date"
-            ref="fromDateInputRef"
+          <DatePicker
             v-model="fromDate"
-            type="date"
+            input-id="wb-from-date"
             :min="minDate"
             :max="fromDateMax"
-            class="w-full px-2.5 py-1.5 text-xs bg-white border border-surface-border rounded-sm tabular-nums"
+            aria-label="发生日期起"
+            size="xs"
+            @open="refreshTodayDate"
           />
         </div>
 
         <div class="lg:col-span-2">
           <label for="wb-to-date" class="block text-[11px] text-slate-600 mb-1">发生日期止</label>
-          <input
-            id="wb-to-date"
-            ref="toDateInputRef"
+          <DatePicker
             v-model="toDate"
-            type="date"
+            input-id="wb-to-date"
             :min="toDateMin"
             :max="todayDate"
-            class="w-full px-2.5 py-1.5 text-xs bg-white border border-surface-border rounded-sm tabular-nums"
+            aria-label="发生日期止"
+            size="xs"
+            @open="refreshTodayDate"
           />
         </div>
 
@@ -483,7 +477,7 @@ onUnmounted(() => {
                 <th scope="col" class="text-left font-medium px-2.5 py-2 whitespace-nowrap">类型</th>
                 <th scope="col" class="text-left font-medium px-2.5 py-2">事由 / 部门</th>
                 <th scope="col" class="text-left font-medium px-2.5 py-2 whitespace-nowrap">申请人</th>
-                <th scope="col" class="text-right font-medium px-2.5 py-2 whitespace-nowrap">金额 (元)</th>
+                <th scope="col" class="text-right font-medium px-2.5 py-2 whitespace-nowrap">金额 / 指标</th>
                 <th scope="col" class="text-left font-medium px-2.5 py-2 whitespace-nowrap">状态</th>
               </tr>
             </thead>
@@ -537,8 +531,14 @@ onUnmounted(() => {
                 <td data-label="申请人" class="px-2.5 py-2 text-slate-700 whitespace-nowrap">
                   {{ voucher.applicantName || '—' }}
                 </td>
-                <td data-label="金额" class="px-2.5 py-2 text-right font-semibold text-slate-900 tabular-nums whitespace-nowrap">
-                  {{ formatYuan(voucher.totalAmountCents) }}
+                <td data-label="金额 / 指标" class="px-2.5 py-2 text-right font-semibold text-slate-900 tabular-nums whitespace-nowrap">
+                  <div>{{ formatVoucherAmountCell(voucher).primary }}</div>
+                  <div
+                    v-if="formatVoucherAmountCell(voucher).secondary"
+                    class="text-[10px] font-normal text-slate-500 mt-0.5"
+                  >
+                    {{ formatVoucherAmountCell(voucher).secondary }}
+                  </div>
                 </td>
                 <td data-label="状态" class="px-2.5 py-2 whitespace-nowrap">
                   <span

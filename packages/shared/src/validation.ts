@@ -6,17 +6,25 @@ import {
   validateBankAccount,
   validateChinaMobile,
   validateHttpUrl,
+  validatePayrollHeadcount,
+  validatePerformanceCoefficient,
+  validatePerformanceScore,
+  validatePerformanceWeight,
   validateTravelDays,
 } from './constraints.js';
 import {
   validateDateRange,
+  validateEffectiveMonth,
   validateExpectedRepayDate,
   validateHistoricalDate,
+  validatePayrollMonth,
+  validatePayrollPayDate,
 } from './date.js';
 import {
   MAX_AMOUNT_CENTS,
   MAX_AMOUNT_YUAN_LABEL,
 } from './money.js';
+import type { VoucherType } from './types.js';
 
 const FORM_DATA_TEXT_LIMITS: Array<[string, string, number]> = [
   ['actualClaimant', '实际报销人', FIELD_MAX_LENGTH.personName],
@@ -28,10 +36,25 @@ const FORM_DATA_TEXT_LIMITS: Array<[string, string, number]> = [
   ['bankName', '开户银行', FIELD_MAX_LENGTH.bankName],
   ['contractNo', '合同/对账单号', FIELD_MAX_LENGTH.contractNo],
   ['handlerName', '经办人', FIELD_MAX_LENGTH.personName],
-  ['otherCategory', '事项分类', FIELD_MAX_LENGTH.otherCategory],
+  ['employeeName', '员工姓名', FIELD_MAX_LENGTH.personName],
+  ['employeePosition', '岗位/职级', FIELD_MAX_LENGTH.position],
+  ['newPosition', '调整后岗位/职级', FIELD_MAX_LENGTH.position],
+  ['reviewPeriod', '考核期间', FIELD_MAX_LENGTH.reviewPeriod],
+  ['evaluatorName', '考核评价人', FIELD_MAX_LENGTH.personName],
+  ['evaluationSummary', '综合评语', FIELD_MAX_LENGTH.evaluationSummary],
+  ['adjustmentReason', '调薪依据与说明', FIELD_MAX_LENGTH.adjustmentReason],
 ];
 
 const VALID_PAYMENT_METHODS = new Set(['bank_transfer', 'online_banking', 'cash']);
+const VALID_PERF_CYCLE_TYPES = new Set(['monthly', 'quarterly', 'semi_annual', 'annual']);
+const VALID_PERF_GRADES = new Set(['S', 'A', 'B', 'C', 'D']);
+const VALID_SALARY_ADJUSTMENT_TYPES = new Set([
+  'probation',
+  'promotion',
+  'annual_review',
+  'special',
+  'demotion',
+]);
 
 function createHistoricalDateSchema(label: string) {
   return z
@@ -54,7 +77,9 @@ export const voucherTypeSchema = z.enum([
   'travel',
   'payment',
   'corporate_transfer',
-  'other',
+  'payroll',
+  'performance_review',
+  'salary_adjustment',
 ]);
 export const paperSizeSchema = z.enum(['A4_PORTRAIT', 'A5_LANDSCAPE']);
 export const notifyChannelSchema = z.enum(['mock', 'wecom', 'webhook']);
@@ -67,13 +92,157 @@ export const voucherItemSchema = z.object({
   amountCents: z
     .number()
     .int('金额必须为整数分')
-    .positive('明细金额必须大于 0')
+    .min(0, '明细金额不能为负数')
     .max(MAX_AMOUNT_CENTS, `单条明细金额不能超过 ${MAX_AMOUNT_YUAN_LABEL} 元`),
   extra: z.record(z.string(), z.unknown()).optional().nullable(),
 });
 
+function validateVoucherItemsForType(
+  type: VoucherType | undefined,
+  items: Array<z.infer<typeof voucherItemSchema>> | undefined,
+  ctx: z.RefinementCtx,
+): void {
+  if (!type || !items) {
+    return;
+  }
+
+  if (type === 'performance_review') {
+    let weightSum = 0;
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i]!;
+      if (item.amountCents !== 0) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['items', i, 'amountCents'],
+          message: '绩效考核单不计支出，明细金额必须为 0',
+        });
+      }
+
+      const rawWeight = item.extra?.['weightPct'] ?? item.quantity;
+      if (typeof rawWeight !== 'number') {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['items', i, 'extra', 'weightPct'],
+          message: `第 ${i + 1} 项指标权重必须为 1～100 的整数`,
+        });
+      } else {
+        const wCheck = validatePerformanceWeight(rawWeight);
+        if (wCheck.error) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['items', i, 'extra', 'weightPct'],
+            message: `第 ${i + 1} 项${wCheck.error}`,
+          });
+        } else {
+          weightSum += wCheck.weight;
+        }
+      }
+
+      const rawScore = item.extra?.['score'];
+      if (typeof rawScore !== 'number') {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['items', i, 'extra', 'score'],
+          message: `第 ${i + 1} 项指标得分必须为 0～100 的数值（最多 1 位小数）`,
+        });
+      } else {
+        const sCheck = validatePerformanceScore(rawScore, `第 ${i + 1} 项指标得分`);
+        if (sCheck.error) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['items', i, 'extra', 'score'],
+            message: sCheck.error,
+          });
+        }
+      }
+    }
+
+    if (items.length > 0 && weightSum !== 100) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['items'],
+        message: `考核指标权重合计必须为 100%（当前 ${weightSum}%）`,
+      });
+    }
+    return;
+  }
+
+  if (type === 'salary_adjustment') {
+    let beforeSum = 0;
+    let afterSum = 0;
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i]!;
+      const rawBefore = item.extra?.['beforeCents'];
+      const rawAfter = item.extra?.['afterCents'] ?? item.amountCents;
+
+      if (
+        typeof rawBefore !== 'number' ||
+        !Number.isInteger(rawBefore) ||
+        rawBefore < 0 ||
+        rawBefore > MAX_AMOUNT_CENTS
+      ) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['items', i, 'extra', 'beforeCents'],
+          message: `第 ${i + 1} 项调薪前金额必须为 0～${MAX_AMOUNT_YUAN_LABEL} 元`,
+        });
+      } else {
+        beforeSum += rawBefore;
+      }
+
+      if (
+        typeof rawAfter !== 'number' ||
+        !Number.isInteger(rawAfter) ||
+        rawAfter < 0 ||
+        rawAfter > MAX_AMOUNT_CENTS
+      ) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['items', i, 'extra', 'afterCents'],
+          message: `第 ${i + 1} 项调薪后金额必须为 0～${MAX_AMOUNT_YUAN_LABEL} 元`,
+        });
+      } else {
+        afterSum += rawAfter;
+      }
+    }
+
+    if (beforeSum > MAX_AMOUNT_CENTS) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['items'],
+        message: `调薪前月薪合计不能超过 ${MAX_AMOUNT_YUAN_LABEL} 元`,
+      });
+    }
+    if (afterSum > MAX_AMOUNT_CENTS) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['items'],
+        message: `调薪后月薪合计不能超过 ${MAX_AMOUNT_YUAN_LABEL} 元`,
+      });
+    }
+    if (items.length > 0 && beforeSum + afterSum <= 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['items'],
+        message: '调薪前与调薪后月薪不能同时为 0',
+      });
+    }
+    return;
+  }
+
+  for (let i = 0; i < items.length; i += 1) {
+    if (items[i]!.amountCents <= 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['items', i, 'amountCents'],
+        message: '明细金额必须大于 0',
+      });
+    }
+  }
+}
+
 function validatePaymentAndTravelFormData(
-  type: 'expense' | 'travel' | 'payment' | 'corporate_transfer' | 'other' | undefined,
+  type: VoucherType | undefined,
   formData: Record<string, unknown> | undefined,
   occurredDate: string | undefined,
   ctx: z.RefinementCtx,
@@ -352,6 +521,273 @@ function validatePaymentAndTravelFormData(
       }
     }
   }
+
+  if (type === 'payroll') {
+    const rawMonth = formData['payrollMonth'];
+    if (typeof rawMonth !== 'string' || rawMonth.trim().length === 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['formData', 'payrollMonth'],
+        message: '工资单必须填写计薪月份',
+      });
+    } else {
+      const monthErr = validatePayrollMonth(rawMonth);
+      if (monthErr) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['formData', 'payrollMonth'],
+          message: monthErr,
+        });
+      }
+    }
+
+    const rawHeadcount = formData['headcount'];
+    if (rawHeadcount === undefined || rawHeadcount === null || rawHeadcount === '') {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['formData', 'headcount'],
+        message: '工资单必须填写发薪人数',
+      });
+    } else if (typeof rawHeadcount !== 'number') {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['formData', 'headcount'],
+        message: '发薪人数必须为 1～9999 的整数',
+      });
+    } else {
+      const hcCheck = validatePayrollHeadcount(rawHeadcount);
+      if (hcCheck.error) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['formData', 'headcount'],
+          message: hcCheck.error,
+        });
+      }
+    }
+
+    const rawPaymentMethod = formData['paymentMethod'];
+    if (rawPaymentMethod !== undefined && rawPaymentMethod !== null && rawPaymentMethod !== '') {
+      if (typeof rawPaymentMethod !== 'string' || !VALID_PAYMENT_METHODS.has(rawPaymentMethod)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['formData', 'paymentMethod'],
+          message: '付款方式无效',
+        });
+      }
+    }
+  } else {
+    const rawMonth = formData['payrollMonth'];
+    if (rawMonth !== undefined && rawMonth !== null && rawMonth !== '') {
+      if (typeof rawMonth !== 'string') {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['formData', 'payrollMonth'],
+          message: '计薪月份格式无效（需为 YYYY-MM）',
+        });
+      } else {
+        const monthErr = validatePayrollMonth(rawMonth);
+        if (monthErr) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['formData', 'payrollMonth'],
+            message: monthErr,
+          });
+        }
+      }
+    }
+
+    const rawHeadcount = formData['headcount'];
+    if (rawHeadcount !== undefined && rawHeadcount !== null && rawHeadcount !== '') {
+      if (typeof rawHeadcount !== 'number') {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['formData', 'headcount'],
+          message: '发薪人数必须为 1～9999 的整数',
+        });
+      } else {
+        const hcCheck = validatePayrollHeadcount(rawHeadcount);
+        if (hcCheck.error) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['formData', 'headcount'],
+            message: hcCheck.error,
+          });
+        }
+      }
+    }
+  }
+
+  if (type === 'payroll' || formData['payDate'] !== undefined) {
+    const rawPayDate = formData['payDate'];
+    if (rawPayDate !== undefined && rawPayDate !== null && rawPayDate !== '') {
+      if (typeof rawPayDate !== 'string') {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['formData', 'payDate'],
+          message: '计划发薪日期不是有效的年月日（需为 YYYY-MM-DD）',
+        });
+      } else if (rawPayDate.trim().length > 0) {
+        const payDateErr = validatePayrollPayDate(rawPayDate.trim());
+        if (payDateErr) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['formData', 'payDate'],
+            message: payDateErr,
+          });
+        }
+      }
+    }
+  }
+
+  if (type === 'payroll' || type === undefined) {
+    const payrollAmountFields: Array<[string, string]> = [
+      ['grossAmountCents', '应发合计'],
+      ['socialSecurityCents', '个人社保公积金代扣'],
+      ['taxCents', '个人所得税代扣'],
+      ['otherDeductionCents', '其他扣款'],
+    ];
+    for (const [key, label] of payrollAmountFields) {
+      const val = formData[key];
+      if (val === undefined || val === null) continue;
+      if (typeof val !== 'number' || !Number.isInteger(val) || val < 0) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['formData', key],
+          message: `${label}必须为非负整数分`,
+        });
+      } else if (val > MAX_AMOUNT_CENTS) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['formData', key],
+          message: `${label}不能超过 ${MAX_AMOUNT_YUAN_LABEL} 元`,
+        });
+      }
+    }
+  }
+
+  if (type === 'performance_review') {
+    const rawEmp = formData['employeeName'];
+    if (typeof rawEmp !== 'string' || rawEmp.trim().length === 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['formData', 'employeeName'],
+        message: '绩效考核单必须填写被考核员工姓名',
+      });
+    }
+
+    const rawPeriod = formData['reviewPeriod'];
+    if (typeof rawPeriod !== 'string' || rawPeriod.trim().length === 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['formData', 'reviewPeriod'],
+        message: '绩效考核单必须填写考核期间',
+      });
+    }
+
+    const rawGrade = formData['grade'];
+    if (typeof rawGrade !== 'string' || !VALID_PERF_GRADES.has(rawGrade)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['formData', 'grade'],
+        message: '请选择有效的考核等级（S/A/B/C/D）',
+      });
+    }
+
+    const rawCycle = formData['cycleType'];
+    if (rawCycle !== undefined && rawCycle !== null && rawCycle !== '') {
+      if (typeof rawCycle !== 'string' || !VALID_PERF_CYCLE_TYPES.has(rawCycle)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['formData', 'cycleType'],
+          message: '考核周期类型无效',
+        });
+      }
+    }
+
+    const rawCoeff = formData['performanceCoefficient'];
+    if (rawCoeff !== undefined && rawCoeff !== null && rawCoeff !== '') {
+      if (typeof rawCoeff !== 'number') {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['formData', 'performanceCoefficient'],
+          message: '绩效系数必须为 0～3 的数值（最多 2 位小数）',
+        });
+      } else {
+        const cCheck = validatePerformanceCoefficient(rawCoeff);
+        if (cCheck.error) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['formData', 'performanceCoefficient'],
+            message: cCheck.error,
+          });
+        }
+      }
+    }
+
+    const rawBonus = formData['suggestedBonusCents'];
+    if (rawBonus !== undefined && rawBonus !== null) {
+      if (typeof rawBonus !== 'number' || !Number.isInteger(rawBonus) || rawBonus < 0) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['formData', 'suggestedBonusCents'],
+          message: '参考绩效奖金必须为非负整数分',
+        });
+      } else if (rawBonus > MAX_AMOUNT_CENTS) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['formData', 'suggestedBonusCents'],
+          message: `参考绩效奖金不能超过 ${MAX_AMOUNT_YUAN_LABEL} 元`,
+        });
+      }
+    }
+  }
+
+  if (type === 'salary_adjustment') {
+    const rawEmp = formData['employeeName'];
+    if (typeof rawEmp !== 'string' || rawEmp.trim().length === 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['formData', 'employeeName'],
+        message: '薪资调整单必须填写员工姓名',
+      });
+    }
+
+    const rawAdjType = formData['adjustmentType'];
+    if (typeof rawAdjType !== 'string' || !VALID_SALARY_ADJUSTMENT_TYPES.has(rawAdjType)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['formData', 'adjustmentType'],
+        message: '请选择有效的调薪类型',
+      });
+    }
+
+    const rawEffMonth = formData['effectiveMonth'];
+    if (typeof rawEffMonth !== 'string' || rawEffMonth.trim().length === 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['formData', 'effectiveMonth'],
+        message: '薪资调整单必须填写生效月份',
+      });
+    } else {
+      const effErr = validateEffectiveMonth(rawEffMonth);
+      if (effErr) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['formData', 'effectiveMonth'],
+          message: effErr,
+        });
+      }
+    }
+
+    const rawReason = formData['adjustmentReason'];
+    if (typeof rawReason !== 'string' || rawReason.trim().length === 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['formData', 'adjustmentReason'],
+        message: '薪资调整单必须填写调薪依据与说明',
+      });
+    }
+  }
 }
 
 export const createVoucherSchema = z
@@ -368,6 +804,7 @@ export const createVoucherSchema = z
     submitImmediately: z.boolean().optional(),
   })
   .superRefine((data, ctx) => {
+    validateVoucherItemsForType(data.type, data.items, ctx);
     validatePaymentAndTravelFormData(data.type, data.formData, data.occurredDate, ctx);
   });
 
@@ -386,6 +823,7 @@ export const updateVoucherSchema = z
     version: z.number().int().positive().optional(),
   })
   .superRefine((data, ctx) => {
+    validateVoucherItemsForType(data.type, data.items, ctx);
     validatePaymentAndTravelFormData(data.type, data.formData, data.occurredDate, ctx);
   });
 

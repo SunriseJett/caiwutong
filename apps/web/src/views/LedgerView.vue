@@ -22,10 +22,12 @@ import {
   buildVoucherQueryString,
   extractDownloadFilename,
   formatDateTimeShort,
+  formatVoucherAmountCell,
   formatYuan,
   resolveDateRangePreset,
   triggerBlobDownload,
 } from '../lib/voucher-format';
+import DatePicker from '../components/DatePicker.vue';
 import PaginationBar from '../components/PaginationBar.vue';
 import VoucherDrawer from '../components/VoucherDrawer.vue';
 
@@ -34,8 +36,6 @@ const filterType = ref<VoucherType | ''>('');
 const filterQuery = ref('');
 const fromDate = ref('');
 const toDate = ref('');
-const fromDateInputRef = ref<HTMLInputElement | null>(null);
-const toDateInputRef = ref<HTMLInputElement | null>(null);
 const minDate = MIN_ALLOWED_DATE;
 const todayDate = ref(getTodayDateString());
 
@@ -64,14 +64,6 @@ function validateFilterDates(): boolean {
   const today = getTodayDateString();
   todayDate.value = today;
 
-  if (fromDateInputRef.value?.validity?.badInput) {
-    errorMsg.value = '发生日期起不是有效的年月日（需为 YYYY-MM-DD）';
-    return false;
-  }
-  if (toDateInputRef.value?.validity?.badInput) {
-    errorMsg.value = '发生日期止不是有效的年月日（需为 YYYY-MM-DD）';
-    return false;
-  }
   const fromTrimmed = fromDate.value.trim();
   const toTrimmed = toDate.value.trim();
   if (fromTrimmed) {
@@ -327,7 +319,9 @@ onUnmounted(() => {
             <option value="travel">差旅报销</option>
             <option value="payment">借款/付款</option>
             <option value="corporate_transfer">对公转账</option>
-            <option value="other">其他</option>
+            <option value="payroll">工资单</option>
+            <option value="performance_review">绩效考核</option>
+            <option value="salary_adjustment">薪资调整</option>
           </select>
         </div>
 
@@ -345,27 +339,27 @@ onUnmounted(() => {
 
         <div class="lg:col-span-2">
           <label for="ledger-from" class="block text-[11px] text-slate-600 mb-1">发生日期起</label>
-          <input
-            id="ledger-from"
-            ref="fromDateInputRef"
+          <DatePicker
             v-model="fromDate"
-            type="date"
+            input-id="ledger-from"
             :min="minDate"
             :max="fromDateMax"
-            class="w-full px-2.5 py-1.5 text-xs bg-white border border-surface-border rounded-sm tabular-nums"
+            aria-label="发生日期起"
+            size="xs"
+            @open="refreshTodayDate"
           />
         </div>
 
         <div class="lg:col-span-2">
           <label for="ledger-to" class="block text-[11px] text-slate-600 mb-1">发生日期止</label>
-          <input
-            id="ledger-to"
-            ref="toDateInputRef"
+          <DatePicker
             v-model="toDate"
-            type="date"
+            input-id="ledger-to"
             :min="toDateMin"
             :max="todayDate"
-            class="w-full px-2.5 py-1.5 text-xs bg-white border border-surface-border rounded-sm tabular-nums"
+            aria-label="发生日期止"
+            size="xs"
+            @open="refreshTodayDate"
           />
         </div>
 
@@ -405,7 +399,8 @@ onUnmounted(() => {
             检索结果：<strong class="text-slate-900 tabular-nums">{{ total }}</strong> 笔单据
           </span>
           <span>
-            汇总金额：<strong class="text-slate-900 tabular-nums">¥{{ formatYuan(totalAmountCents) }}</strong>
+            汇总金额（仅支出）：<strong class="text-slate-900 tabular-nums">¥{{ formatYuan(totalAmountCents) }}</strong>
+            <span class="text-[11px] text-slate-500 ml-1">（绩效/调薪不计支出）</span>
           </span>
         </div>
       </div>
@@ -440,7 +435,7 @@ onUnmounted(() => {
                 <th scope="col" class="text-left font-medium px-2.5 py-2 whitespace-nowrap">类型</th>
                 <th scope="col" class="text-left font-medium px-2.5 py-2">事由 / 部门</th>
                 <th scope="col" class="text-left font-medium px-2.5 py-2 whitespace-nowrap">申请人</th>
-                <th scope="col" class="text-right font-medium px-2.5 py-2 whitespace-nowrap">金额 (元)</th>
+                <th scope="col" class="text-right font-medium px-2.5 py-2 whitespace-nowrap">金额 / 指标</th>
                 <th scope="col" class="text-left font-medium px-2.5 py-2 whitespace-nowrap">批准/归档时间</th>
                 <th scope="col" class="text-left font-medium px-2.5 py-2 whitespace-nowrap">状态</th>
               </tr>
@@ -485,8 +480,14 @@ onUnmounted(() => {
                 <td data-label="申请人" class="px-2.5 py-2 text-slate-700 whitespace-nowrap">
                   {{ voucher.applicantName || '—' }}
                 </td>
-                <td data-label="金额" class="px-2.5 py-2 text-right font-semibold text-slate-900 tabular-nums whitespace-nowrap">
-                  {{ formatYuan(voucher.totalAmountCents) }}
+                <td data-label="金额 / 指标" class="px-2.5 py-2 text-right font-semibold text-slate-900 tabular-nums whitespace-nowrap">
+                  <div>{{ formatVoucherAmountCell(voucher).primary }}</div>
+                  <div
+                    v-if="formatVoucherAmountCell(voucher).secondary"
+                    class="text-[10px] font-normal text-slate-500 mt-0.5"
+                  >
+                    {{ formatVoucherAmountCell(voucher).secondary }}
+                  </div>
                 </td>
                 <td data-label="归档时间" class="px-2.5 py-2 text-slate-500 tabular-nums whitespace-nowrap">
                   {{ voucher.bossSignedAt || voucher.paidAt ? formatDateTimeShort(voucher.bossSignedAt || voucher.paidAt) : '—' }}

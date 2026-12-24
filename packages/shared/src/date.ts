@@ -1,8 +1,11 @@
 export const MIN_ALLOWED_DATE = '2018-01-01';
 export const MAX_REPAY_YEARS_AHEAD = 3;
+export const MAX_PAY_DATE_YEARS_AHEAD = 1;
+export const MAX_EFFECTIVE_MONTH_YEARS_AHEAD = 1;
 export const DEFAULT_BUSINESS_TIMEZONE = 'Asia/Shanghai';
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const ISO_MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 
 function fallbackLocalDateString(now: Date): string {
   const y = String(now.getFullYear()).padStart(4, '0');
@@ -67,6 +70,79 @@ export function getMaxRepayDateString(
   timeZone: string = DEFAULT_BUSINESS_TIMEZONE,
 ): string {
   return addYearsClamped(getTodayDateString(now, timeZone), MAX_REPAY_YEARS_AHEAD);
+}
+
+export function getMaxPayrollPayDateString(
+  now: Date = new Date(),
+  timeZone: string = DEFAULT_BUSINESS_TIMEZONE,
+): string {
+  return addYearsClamped(getTodayDateString(now, timeZone), MAX_PAY_DATE_YEARS_AHEAD);
+}
+
+export function getMaxEffectiveMonthString(
+  now: Date = new Date(),
+  timeZone: string = DEFAULT_BUSINESS_TIMEZONE,
+): string {
+  return addYearsClamped(getTodayDateString(now, timeZone), MAX_EFFECTIVE_MONTH_YEARS_AHEAD).slice(
+    0,
+    7,
+  );
+}
+
+export function validateEffectiveMonth(
+  value: string,
+  today: string = getTodayDateString(),
+): string | null {
+  const trimmed = value.trim();
+  if (!ISO_MONTH_RE.test(trimmed)) {
+    return '生效月份格式无效（需为 YYYY-MM）';
+  }
+  const minMonth = MIN_ALLOWED_DATE.slice(0, 7);
+  if (trimmed < minMonth) {
+    return `生效月份不能早于 ${minMonth}`;
+  }
+  const maxMonth = addYearsClamped(today, MAX_EFFECTIVE_MONTH_YEARS_AHEAD).slice(0, 7);
+  if (trimmed > maxMonth) {
+    return `生效月份不能晚于 ${maxMonth}`;
+  }
+  return null;
+}
+
+export function validatePayrollMonth(
+  value: string,
+  today: string = getTodayDateString(),
+): string | null {
+  const trimmed = value.trim();
+  if (!ISO_MONTH_RE.test(trimmed)) {
+    return '计薪月份格式无效（需为 YYYY-MM）';
+  }
+  const minMonth = MIN_ALLOWED_DATE.slice(0, 7);
+  if (trimmed < minMonth) {
+    return `计薪月份不能早于 ${minMonth}`;
+  }
+  const maxMonth = today.slice(0, 7);
+  if (trimmed > maxMonth) {
+    return `计薪月份不能晚于当前月份（${maxMonth}）`;
+  }
+  return null;
+}
+
+export function validatePayrollPayDate(
+  value: string,
+  today: string = getTodayDateString(),
+): string | null {
+  const trimmed = value.trim();
+  if (!isValidCalendarDate(trimmed)) {
+    return '计划发薪日期不是有效的年月日（需为 YYYY-MM-DD）';
+  }
+  if (trimmed < MIN_ALLOWED_DATE) {
+    return `计划发薪日期不能早于 ${MIN_ALLOWED_DATE}`;
+  }
+  const maxDate = addYearsClamped(today, MAX_PAY_DATE_YEARS_AHEAD);
+  if (trimmed > maxDate) {
+    return `计划发薪日期不能晚于 ${maxDate}`;
+  }
+  return null;
 }
 
 export function validateHistoricalDate(

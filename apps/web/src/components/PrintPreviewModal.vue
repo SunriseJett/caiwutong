@@ -10,6 +10,7 @@ import {
 import { ApiError, apiFetch, apiFetchRaw } from '../lib/api';
 import { useAuthStore } from '../lib/auth-store';
 import { extractDownloadFilename, triggerBlobDownload } from '../lib/voucher-format';
+import DateTimePicker from './DateTimePicker.vue';
 
 const props = withDefaults(
   defineProps<{
@@ -35,8 +36,6 @@ const auth = useAuthStore();
 const dialogRef = ref<HTMLDialogElement | null>(null);
 const stageRef = ref<HTMLDivElement | null>(null);
 const iframeRef = ref<HTMLIFrameElement | null>(null);
-const financeTimeInputRef = ref<HTMLInputElement | null>(null);
-const bossTimeInputRef = ref<HTMLInputElement | null>(null);
 const stageWidth = ref(0);
 const stageHeight = ref(0);
 const paperSize = ref<PaperSize>(props.defaultPaperSize);
@@ -73,6 +72,10 @@ function clearTimeDebounce(): void {
   }
 }
 
+function refreshMaxDateTime(): void {
+  maxDateTimeLocal.value = formatDateTimeLocalString(new Date());
+}
+
 function resolvePrintTimeOverrides(): {
   financeReviewedAtDisplay?: string;
   bossSignedAtDisplay?: string;
@@ -83,13 +86,6 @@ function resolvePrintTimeOverrides(): {
   }
   const now = new Date();
   maxDateTimeLocal.value = formatDateTimeLocalString(now);
-
-  if (financeTimeInputRef.value?.validity?.badInput) {
-    return { error: '财务审核时间不是有效的日期时间' };
-  }
-  if (bossTimeInputRef.value?.validity?.badInput) {
-    return { error: '总经理审批时间不是有效的日期时间' };
-  }
 
   let financeReviewedAtDisplay: string | undefined;
   let bossSignedAtDisplay: string | undefined;
@@ -545,34 +541,32 @@ async function handleDirectPrint(): Promise<void> {
         class="px-4 py-2 border-b border-surface-border bg-white flex flex-wrap items-center justify-between gap-2 text-xs"
       >
         <div class="flex flex-wrap items-center gap-3">
-          <label class="inline-flex items-center gap-1.5 text-slate-700">
-            <span class="shrink-0 font-medium">财务审核时间</span>
-            <input
-              ref="financeTimeInputRef"
+          <div class="inline-flex items-center gap-1.5 text-slate-700">
+            <label for="print-finance-time" class="shrink-0 font-medium">财务审核时间</label>
+            <DateTimePicker
               v-model="financeTimeInput"
-              type="datetime-local"
+              input-id="print-finance-time"
               :min="minDateTimeLocal"
               :max="maxDateTimeLocal"
-              data-testid="print-finance-time-input"
-              class="text-xs px-2 py-1 border border-surface-border rounded-sm bg-white tabular-nums"
-              @input="handleTimeInputEvent"
+              aria-label="财务审核时间"
+              test-id="print-finance-time-input"
+              @open="refreshMaxDateTime"
               @change="handleTimeInputEvent"
             />
-          </label>
-          <label class="inline-flex items-center gap-1.5 text-slate-700">
-            <span class="shrink-0 font-medium">总经理审批时间</span>
-            <input
-              ref="bossTimeInputRef"
+          </div>
+          <div class="inline-flex items-center gap-1.5 text-slate-700">
+            <label for="print-boss-time" class="shrink-0 font-medium">总经理审批时间</label>
+            <DateTimePicker
               v-model="bossTimeInput"
-              type="datetime-local"
+              input-id="print-boss-time"
               :min="minDateTimeLocal"
               :max="maxDateTimeLocal"
-              data-testid="print-boss-time-input"
-              class="text-xs px-2 py-1 border border-surface-border rounded-sm bg-white tabular-nums"
-              @input="handleTimeInputEvent"
+              aria-label="总经理审批时间"
+              test-id="print-boss-time-input"
+              @open="refreshMaxDateTime"
               @change="handleTimeInputEvent"
             />
-          </label>
+          </div>
           <button
             type="button"
             data-testid="print-reset-times-btn"

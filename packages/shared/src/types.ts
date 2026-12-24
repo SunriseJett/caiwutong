@@ -1,6 +1,43 @@
 export type UserRole = 'hr' | 'finance' | 'boss' | 'admin';
 
-export type VoucherType = 'expense' | 'travel' | 'payment' | 'corporate_transfer' | 'other';
+export type VoucherType =
+  | 'expense'
+  | 'travel'
+  | 'payment'
+  | 'corporate_transfer'
+  | 'payroll'
+  | 'performance_review'
+  | 'salary_adjustment';
+
+export const NON_EXPENDITURE_VOUCHER_TYPES: readonly VoucherType[] = [
+  'performance_review',
+  'salary_adjustment',
+];
+
+export function isNonExpenditureVoucherType(type: VoucherType): boolean {
+  return NON_EXPENDITURE_VOUCHER_TYPES.includes(type);
+}
+
+export const PAYROLL_FAMILY_TYPES: readonly VoucherType[] = [
+  'payroll',
+  'performance_review',
+  'salary_adjustment',
+];
+
+export function isPayrollFamilyType(type: VoucherType): boolean {
+  return PAYROLL_FAMILY_TYPES.includes(type);
+}
+
+export type PerformanceCycleType = 'monthly' | 'quarterly' | 'semi_annual' | 'annual';
+
+export type PerformanceGrade = 'S' | 'A' | 'B' | 'C' | 'D';
+
+export type SalaryAdjustmentType =
+  | 'probation'
+  | 'promotion'
+  | 'annual_review'
+  | 'special'
+  | 'demotion';
 
 export type VoucherStatus =
   | 'draft'
@@ -17,6 +54,7 @@ export type AttachmentKind = 'invoice' | 'payment_receipt';
 
 export type ApprovalAction =
   | 'submit'
+  | 'withdraw'
   | 'finance_approve'
   | 'finance_reject'
   | 'boss_sign'
@@ -116,9 +154,48 @@ export interface CorporateTransferFormData {
   remark?: string;
 }
 
-export interface OtherFormData {
+export interface PayrollFormData {
+  payrollMonth?: string;
+  headcount?: number;
+  payDate?: string;
+  paymentMethod?: 'bank_transfer' | 'online_banking' | 'cash';
+  grossAmountCents?: number;
+  socialSecurityCents?: number;
+  taxCents?: number;
+  otherDeductionCents?: number;
   handlerName?: string;
-  otherCategory?: string;
+  attachmentCount?: number;
+  remark?: string;
+}
+
+export interface PerformanceReviewFormData {
+  employeeName?: string;
+  employeePosition?: string;
+  cycleType?: PerformanceCycleType;
+  reviewPeriod?: string;
+  totalScore?: number;
+  grade?: PerformanceGrade;
+  performanceCoefficient?: number;
+  suggestedBonusCents?: number;
+  evaluatorName?: string;
+  evaluationSummary?: string;
+  handlerName?: string;
+  attachmentCount?: number;
+  remark?: string;
+}
+
+export interface SalaryAdjustmentFormData {
+  employeeName?: string;
+  employeePosition?: string;
+  newPosition?: string;
+  adjustmentType?: SalaryAdjustmentType;
+  effectiveMonth?: string;
+  beforeMonthlyCents?: number;
+  afterMonthlyCents?: number;
+  deltaMonthlyCents?: number;
+  adjustmentRatioPct?: number | null;
+  adjustmentReason?: string;
+  handlerName?: string;
   attachmentCount?: number;
   remark?: string;
 }

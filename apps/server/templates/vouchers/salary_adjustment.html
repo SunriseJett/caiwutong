@@ -2,7 +2,7 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
-    <title>{{VOUCHER_NO}} - 其他事项申请单</title>
+    <title>{{VOUCHER_NO}} - 薪资调整审批单</title>
     <style>
       {{PAGE_SIZE_CSS}}
       {{PRINT_BASE_CSS}}
@@ -13,54 +13,63 @@
       {{REPRINT_WATERMARK}}
       <div class="voucher-header">
         <div class="company-name">{{COMPANY_NAME}}</div>
-        <h1 class="voucher-title">其他事项申请单</h1>
+        <h1 class="voucher-title">薪资调整审批单</h1>
         <div class="meta-strip">
           <span>单据编号：<strong class="mono">{{VOUCHER_NO}}</strong></span>
-          <span>发生日期：<strong class="mono">{{OCCURRED_DATE}}</strong></span>
+          <span>申请日期：<strong class="mono">{{OCCURRED_DATE}}</strong></span>
           <span>附单据：<strong class="mono">{{ATTACHMENT_COUNT}}</strong> 张</span>
         </div>
       </div>
 
       <table class="voucher-table">
         <colgroup>
-          <col style="width: 20mm" />
-          <col style="width: 25mm" />
-          <col style="width: 24mm" />
+          <col style="width: 14mm" />
+          <col style="width: 28mm" />
           <col />
-          <col style="width: 24mm" />
+          <col style="width: 28mm" />
+          <col style="width: 28mm" />
           <col style="width: 28mm" />
         </colgroup>
         <tbody>
           <tr>
-            <td class="label-cell">部门</td>
-            <td>{{DEPARTMENT}}</td>
-            <td class="label-cell">制单/申请人</td>
-            <td>{{APPLICANT_NAME}}</td>
-            <td class="label-cell">经办人</td>
-            <td>{{HANDLER_NAME}}</td>
+            <td class="label-cell">员工</td>
+            <td>{{SAL_EMPLOYEE_NAME}}</td>
+            <td class="label-cell">所属部门 / 调薪类型</td>
+            <td class="center-cell" colspan="2">{{DEPARTMENT}} / {{SAL_ADJUSTMENT_TYPE_LABEL}}</td>
+            <td class="center-cell mono">生效：{{SAL_EFFECTIVE_MONTH}}</td>
           </tr>
           <tr>
-            <td class="label-cell">事由摘要</td>
-            <td colspan="3">{{TITLE}}</td>
-            <td class="label-cell">事项分类</td>
-            <td class="center-cell">{{OTHER_CATEGORY}}</td>
+            <td class="label-cell">现岗</td>
+            <td class="center-cell">{{SAL_EMPLOYEE_POSITION}}</td>
+            <td class="label-cell">调整后岗位/职级</td>
+            <td class="center-cell" colspan="3">{{SAL_NEW_POSITION}}</td>
+          </tr>
+          <tr>
+            <td class="label-cell">调整主题</td>
+            <td colspan="5">{{TITLE}}</td>
           </tr>
           <tr>
             <th>序号</th>
-            <th>发生日期</th>
-            <th>事项类别</th>
-            <th>摘要说明</th>
-            <th>数量</th>
-            <th>金额（元）</th>
+            <th>薪资项目</th>
+            <th>调整说明</th>
+            <th>调薪前（元）</th>
+            <th>调薪后（元）</th>
+            <th>月差额（元）</th>
           </tr>
-          {{ITEMS_ROWS}}
+          {{SAL_ITEMS_ROWS}}
           <tr class="total-row">
-            <td class="label-cell">合计</td>
-            <td colspan="4">人民币（大写）：<span class="total-upper">{{TOTAL_AMOUNT_UPPER}}</span></td>
-            <td class="amount-col">¥ {{TOTAL_AMOUNT_YUAN}}</td>
+            <td class="label-cell">月薪合计</td>
+            <td colspan="2">{{SAL_TOTAL_SUMMARY}}</td>
+            <td class="amount-col">¥ {{SAL_BEFORE_YUAN}}</td>
+            <td class="amount-col">¥ {{SAL_AFTER_YUAN}}</td>
+            <td class="amount-col">{{SAL_DELTA_YUAN}}</td>
           </tr>
           <tr>
-            <td class="label-cell">补充说明</td>
+            <td class="label-cell">调薪依据</td>
+            <td colspan="5">{{SAL_ADJUSTMENT_REASON}}</td>
+          </tr>
+          <tr>
+            <td class="label-cell">备注</td>
             <td colspan="3">{{REMARK}}</td>
             <td class="label-cell">状态</td>
             <td class="center-cell">{{STATUS_LABEL}}</td>
@@ -77,7 +86,7 @@
           </colgroup>
           <thead>
             <tr>
-              <th>经办/申请人</th>
+              <th>制表/经办人</th>
               <th>财务审核</th>
               <th>总经理审批</th>
             </tr>

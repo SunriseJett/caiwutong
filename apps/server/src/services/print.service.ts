@@ -65,6 +65,27 @@ const PAYMENT_METHOD_LABELS: Record<string, string> = {
   cash: '现金',
 };
 
+const PAYROLL_PAYMENT_METHOD_LABELS: Record<string, string> = {
+  bank_transfer: '银行代发',
+  online_banking: '网银转账',
+  cash: '现金发放',
+};
+
+const PERFORMANCE_CYCLE_LABELS: Record<string, string> = {
+  monthly: '月度考核',
+  quarterly: '季度考核',
+  semi_annual: '半年度考核',
+  annual: '年度考核',
+};
+
+const SALARY_ADJUSTMENT_TYPE_LABELS: Record<string, string> = {
+  probation: '转正调薪',
+  promotion: '晋升调薪',
+  annual_review: '年度普调',
+  special: '专项调整',
+  demotion: '降职/岗位调整',
+};
+
 export interface PrintSettings {
   companyName: string;
   defaultPaperSize: PaperSize;
@@ -219,6 +240,93 @@ function buildItemRowsHtml(voucher: VoucherDTO): string {
   return rows.join('\n');
 }
 
+function buildPerformanceItemRowsHtml(voucher: VoucherDTO): string {
+  const items = voucher.items ?? [];
+  const totalRows = Math.max(MIN_DETAIL_ROWS, items.length);
+  const rows: string[] = [];
+
+  for (let i = 0; i < totalRows; i += 1) {
+    const item = items[i];
+    if (item) {
+      const weightRaw = item.extra?.['weightPct'] ?? item.quantity;
+      const weightText =
+        typeof weightRaw === 'number' && Number.isFinite(weightRaw) ? `${weightRaw}%` : '';
+      const scoreRaw = item.extra?.['score'];
+      const scoreText =
+        typeof scoreRaw === 'number' && Number.isFinite(scoreRaw) ? `${scoreRaw} 分` : '';
+      rows.push(
+        `<tr class="detail-row">` +
+          `<td class="center-cell mono">${i + 1}</td>` +
+          `<td class="center-cell">${escapeHtml(item.category)}</td>` +
+          `<td colspan="2">${escapeHtml(item.description)}</td>` +
+          `<td class="num-col">${escapeHtml(weightText)}</td>` +
+          `<td class="amount-col">${escapeHtml(scoreText)}</td>` +
+          `</tr>`,
+      );
+    } else {
+      rows.push(
+        `<tr class="detail-row blank-row">` +
+          `<td class="center-cell mono">&nbsp;</td>` +
+          `<td>&nbsp;</td>` +
+          `<td colspan="2">&nbsp;</td>` +
+          `<td>&nbsp;</td>` +
+          `<td>&nbsp;</td>` +
+          `</tr>`,
+      );
+    }
+  }
+
+  return rows.join('\n');
+}
+
+function buildSalaryAdjustmentItemRowsHtml(voucher: VoucherDTO): string {
+  const items = voucher.items ?? [];
+  const totalRows = Math.max(MIN_DETAIL_ROWS, items.length);
+  const rows: string[] = [];
+
+  for (let i = 0; i < totalRows; i += 1) {
+    const item = items[i];
+    if (item) {
+      const beforeCents =
+        typeof item.extra?.['beforeCents'] === 'number' ? item.extra['beforeCents'] : 0;
+      const afterCents =
+        typeof item.extra?.['afterCents'] === 'number'
+          ? item.extra['afterCents']
+          : item.amountCents;
+      const deltaCents = afterCents - beforeCents;
+      const deltaText =
+        deltaCents > 0
+          ? `+${formatCentsToYuan(deltaCents)}`
+          : deltaCents < 0
+            ? `-${formatCentsToYuan(Math.abs(deltaCents))}`
+            : '0.00';
+      rows.push(
+        `<tr class="detail-row">` +
+          `<td class="center-cell mono">${i + 1}</td>` +
+          `<td class="center-cell">${escapeHtml(item.category)}</td>` +
+          `<td>${escapeHtml(item.description)}</td>` +
+          `<td class="amount-col">${escapeHtml(formatCentsToYuan(beforeCents))}</td>` +
+          `<td class="amount-col">${escapeHtml(formatCentsToYuan(afterCents))}</td>` +
+          `<td class="amount-col">${escapeHtml(deltaText)}</td>` +
+          `</tr>`,
+      );
+    } else {
+      rows.push(
+        `<tr class="detail-row blank-row">` +
+          `<td class="center-cell mono">&nbsp;</td>` +
+          `<td>&nbsp;</td>` +
+          `<td>&nbsp;</td>` +
+          `<td>&nbsp;</td>` +
+          `<td>&nbsp;</td>` +
+          `<td>&nbsp;</td>` +
+          `</tr>`,
+      );
+    }
+  }
+
+  return rows.join('\n');
+}
+
 function sanitizePngDataUrl(rawUrl: string | undefined): string | null {
   if (!rawUrl) {
     return null;
@@ -320,6 +428,91 @@ export async function renderVoucherHtml(
   const rawPaymentMethod = asText(formData['paymentMethod']).trim();
   const paymentMethodLabel = PAYMENT_METHOD_LABELS[rawPaymentMethod] ?? (rawPaymentMethod || '-');
 
+  const payrollHeadcount =
+    typeof formData['headcount'] === 'number' &&
+    Number.isInteger(formData['headcount']) &&
+    formData['headcount'] > 0
+      ? `${formData['headcount']} 人`
+      : '-';
+
+  const payrollSummaryParts: string[] = [];
+  const payrollBreakdownSpecs: Array<[string, string]> = [
+    ['grossAmountCents', '应发合计'],
+    ['socialSecurityCents', '社保公积金代扣'],
+    ['taxCents', '个税代扣'],
+    ['otherDeductionCents', '其他扣款'],
+  ];
+  for (const [key, label] of payrollBreakdownSpecs) {
+    const val = formData[key];
+    if (typeof val === 'number' && Number.isInteger(val) && val > 0) {
+      payrollSummaryParts.push(`${label}：¥ ${formatCentsToYuan(val)}`);
+    }
+  }
+  const payrollSummaryText =
+    payrollSummaryParts.length > 0 ? payrollSummaryParts.join(' ｜ ') : '详见所附薪资明细表';
+
+  // Performance review tokens
+  const perfCycleRaw = asText(formData['cycleType']).trim();
+  const perfCycleLabel = PERFORMANCE_CYCLE_LABELS[perfCycleRaw] ?? (perfCycleRaw || '季度考核');
+  const perfTotalScore =
+    typeof formData['totalScore'] === 'number' && Number.isFinite(formData['totalScore'])
+      ? `${formData['totalScore']} 分`
+      : '-';
+  const perfGrade = asText(formData['grade']).trim() || '-';
+  const perfCoeff =
+    typeof formData['performanceCoefficient'] === 'number' &&
+    Number.isFinite(formData['performanceCoefficient'])
+      ? String(formData['performanceCoefficient'])
+      : '-';
+  const perfBonusCents =
+    typeof formData['suggestedBonusCents'] === 'number' &&
+    Number.isInteger(formData['suggestedBonusCents']) &&
+    formData['suggestedBonusCents'] > 0
+      ? formData['suggestedBonusCents']
+      : 0;
+  const perfResultParts = [
+    `综合评分：${perfTotalScore}`,
+    `考核等级：${perfGrade}`,
+    `绩效系数：${perfCoeff}`,
+  ];
+  if (perfBonusCents > 0) {
+    perfResultParts.push(`参考绩效奖金：¥ ${formatCentsToYuan(perfBonusCents)}`);
+  }
+  perfResultParts.push('（审批依据单 · 不计入台账支出）');
+  const perfResultSummary = perfResultParts.join(' ｜ ');
+
+  // Salary adjustment tokens
+  const salAdjTypeRaw = asText(formData['adjustmentType']).trim();
+  const salAdjTypeLabel =
+    SALARY_ADJUSTMENT_TYPE_LABELS[salAdjTypeRaw] ?? (salAdjTypeRaw || '薪资调整');
+  const salBeforeCents =
+    typeof formData['beforeMonthlyCents'] === 'number' &&
+    Number.isInteger(formData['beforeMonthlyCents'])
+      ? formData['beforeMonthlyCents']
+      : 0;
+  const salAfterCents =
+    typeof formData['afterMonthlyCents'] === 'number' &&
+    Number.isInteger(formData['afterMonthlyCents'])
+      ? formData['afterMonthlyCents']
+      : 0;
+  const salDeltaCents =
+    typeof formData['deltaMonthlyCents'] === 'number' &&
+    Number.isInteger(formData['deltaMonthlyCents'])
+      ? formData['deltaMonthlyCents']
+      : salAfterCents - salBeforeCents;
+  const salDeltaText =
+    salDeltaCents > 0
+      ? `+¥ ${formatCentsToYuan(salDeltaCents)}`
+      : salDeltaCents < 0
+        ? `-¥ ${formatCentsToYuan(Math.abs(salDeltaCents))}`
+        : '¥ 0.00';
+  const salRatioRaw = formData['adjustmentRatioPct'];
+  const salRatioText =
+    typeof salRatioRaw === 'number' && Number.isFinite(salRatioRaw)
+      ? `调幅 ${salRatioRaw > 0 ? '+' : ''}${salRatioRaw}%`
+      : '调幅 —';
+  const salTotalSummary = `${salRatioText} ｜ 审批依据单 · 不计入台账支出`;
+
   const applicantName = voucherDetail.applicantName?.trim() || '-';
   const actualClaimant = asText(formData['actualClaimant']).trim() || applicantName;
   const actualTraveler = asText(formData['actualTraveler']).trim() || applicantName;
@@ -383,7 +576,34 @@ export async function renderVoucherHtml(
     CONTRACT_NO: escapeHtml(asText(formData['contractNo']).trim() || '-'),
     EXPECTED_REPAY_DATE: escapeHtml(asText(formData['expectedRepayDate']).trim() || '-'),
     HANDLER_NAME: escapeHtml(asText(formData['handlerName']).trim() || applicantName),
-    OTHER_CATEGORY: escapeHtml(asText(formData['otherCategory']).trim() || '-'),
+    PAYROLL_MONTH: escapeHtml(asText(formData['payrollMonth']).trim() || '-'),
+    PAYROLL_HEADCOUNT: escapeHtml(payrollHeadcount),
+    PAYROLL_PAYMENT_METHOD_LABEL: escapeHtml(
+      PAYROLL_PAYMENT_METHOD_LABELS[rawPaymentMethod] ?? (rawPaymentMethod || '银行代发'),
+    ),
+    PAYROLL_PAY_DATE: escapeHtml(asText(formData['payDate']).trim() || '-'),
+    PAYROLL_SUMMARY_TEXT: escapeHtml(payrollSummaryText),
+    PERF_ITEMS_ROWS: buildPerformanceItemRowsHtml(voucherDetail),
+    PERF_EMPLOYEE_NAME: escapeHtml(asText(formData['employeeName']).trim() || '-'),
+    PERF_EMPLOYEE_POSITION: escapeHtml(asText(formData['employeePosition']).trim() || '-'),
+    PERF_CYCLE_LABEL: escapeHtml(perfCycleLabel),
+    PERF_REVIEW_PERIOD: escapeHtml(asText(formData['reviewPeriod']).trim() || '-'),
+    PERF_EVALUATOR_NAME: escapeHtml(asText(formData['evaluatorName']).trim() || '-'),
+    PERF_RESULT_SUMMARY: escapeHtml(perfResultSummary),
+    PERF_EVALUATION_SUMMARY: escapeHtml(asText(formData['evaluationSummary']).trim() || '-'),
+    SAL_ITEMS_ROWS: buildSalaryAdjustmentItemRowsHtml(voucherDetail),
+    SAL_EMPLOYEE_NAME: escapeHtml(asText(formData['employeeName']).trim() || '-'),
+    SAL_EMPLOYEE_POSITION: escapeHtml(asText(formData['employeePosition']).trim() || '-'),
+    SAL_NEW_POSITION: escapeHtml(
+      asText(formData['newPosition']).trim() || asText(formData['employeePosition']).trim() || '-',
+    ),
+    SAL_ADJUSTMENT_TYPE_LABEL: escapeHtml(salAdjTypeLabel),
+    SAL_EFFECTIVE_MONTH: escapeHtml(asText(formData['effectiveMonth']).trim() || '-'),
+    SAL_BEFORE_YUAN: escapeHtml(formatCentsToYuan(salBeforeCents)),
+    SAL_AFTER_YUAN: escapeHtml(formatCentsToYuan(salAfterCents)),
+    SAL_DELTA_YUAN: escapeHtml(salDeltaText),
+    SAL_TOTAL_SUMMARY: escapeHtml(salTotalSummary),
+    SAL_ADJUSTMENT_REASON: escapeHtml(asText(formData['adjustmentReason']).trim() || '-'),
   };
 
   return templateHtml.replace(/\{\{([A-Z0-9_]+)\}\}/g, (match, key: string) => {

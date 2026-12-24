@@ -1553,7 +1553,7 @@ describe('Voucher Lifecycle, Optimistic Locking, Anti-Self-Approval & Ledger Exp
     }
   });
 
-  it('supports corporate_transfer (DG) and other (QT) voucher workflows, filtering, and CSV export', async () => {
+  it('supports corporate_transfer (DG) and payroll (GZ) voucher workflows, filtering, and CSV export', async () => {
     const dataDir = createTempDir();
     const app = await buildApp({ dataDir, demoSeed: true });
 
@@ -1623,39 +1623,74 @@ describe('Voucher Lifecycle, Optimistic Locking, Anti-Self-Approval & Ledger Exp
       expect(transferVoucher.formData['paymentMethod']).toBe('bank_transfer');
       expect(transferVoucher.formData['contractNo']).toBe('HT-2026-019');
 
-      // 3. Valid other voucher creates QT-... voucher cleanly without reimbursement/loan fields
-      const otherRes = await app.inject({
+      // 3. payroll rejects missing payrollMonth / invalid headcount
+      const invalidPayrollRes = await app.inject({
         method: 'POST',
         url: '/api/vouchers',
         headers: { authorization: `Bearer ${hr.accessToken}` },
         payload: {
-          type: 'other',
+          type: 'payroll',
           department: '综合部',
-          title: '园区工位门禁押金',
+          title: '2026年11月工资发放',
           occurredDate: '2026-12-18',
-          submitImmediately: true,
           items: [
             {
-              category: '押金/保证金',
-              description: '门禁卡押金 10 张',
+              category: '月度工资',
+              description: '全员工资',
               itemDate: '2026-12-18',
-              amountCents: 50000,
+              amountCents: 1000000,
             },
           ],
           formData: {
             handlerName: '张敏',
-            otherCategory: '押金/保证金',
-            remark: '退卡时原路退回',
           },
         },
       });
-      expect(otherRes.statusCode).toBe(201);
-      const otherVoucher = otherRes.json<{ voucher: VoucherDTO }>().voucher;
-      expect(otherVoucher.voucherNo).toMatch(/^QT-20261218-\d{3}$/);
-      expect(otherVoucher.type).toBe('other');
-      expect(otherVoucher.formData['otherCategory']).toBe('押金/保证金');
+      expect(invalidPayrollRes.statusCode).toBe(400);
 
-      // 4. Filter by each new type returns only matching items
+      // 4. Valid payroll voucher creates GZ-... voucher cleanly
+      const payrollRes = await app.inject({
+        method: 'POST',
+        url: '/api/vouchers',
+        headers: { authorization: `Bearer ${hr.accessToken}` },
+        payload: {
+          type: 'payroll',
+          department: '综合部',
+          title: '2026年11月全员月度工资发放审批',
+          occurredDate: '2026-12-18',
+          submitImmediately: true,
+          items: [
+            {
+              category: '月度工资',
+              description: '全员实发工资（含绩效）',
+              itemDate: '2026-12-18',
+              quantity: 25,
+              amountCents: 25900000,
+            },
+          ],
+          formData: {
+            payrollMonth: '2026-11',
+            headcount: 25,
+            paymentMethod: 'bank_transfer',
+            payDate: '2026-12-20',
+            grossAmountCents: 28500000,
+            socialSecurityCents: 2150000,
+            taxCents: 450000,
+            otherDeductionCents: 0,
+            handlerName: '张敏',
+            remark: '含11月绩效奖金',
+          },
+        },
+      });
+      expect(payrollRes.statusCode).toBe(201);
+      const payrollVoucher = payrollRes.json<{ voucher: VoucherDTO }>().voucher;
+      expect(payrollVoucher.voucherNo).toMatch(/^GZ-20261218-\d{3}$/);
+      expect(payrollVoucher.type).toBe('payroll');
+      expect(payrollVoucher.formData['payrollMonth']).toBe('2026-11');
+      expect(payrollVoucher.formData['headcount']).toBe(25);
+      expect(payrollVoucher.formData['grossAmountCents']).toBe(28500000);
+
+      // 5. Filter by each new type returns only matching items
       const listTransfer = await app.inject({
         method: 'GET',
         url: '/api/vouchers?type=corporate_transfer',
@@ -1665,16 +1700,16 @@ describe('Voucher Lifecycle, Optimistic Locking, Anti-Self-Approval & Ledger Exp
       const transferItems = listTransfer.json<{ items: VoucherDTO[] }>().items;
       expect(transferItems.map((v) => v.id)).toEqual([transferVoucher.id]);
 
-      const listOther = await app.inject({
+      const listPayroll = await app.inject({
         method: 'GET',
-        url: '/api/vouchers?type=other',
+        url: '/api/vouchers?type=payroll',
         headers: { authorization: `Bearer ${finance.accessToken}` },
       });
-      expect(listOther.statusCode).toBe(200);
-      const otherItems = listOther.json<{ items: VoucherDTO[] }>().items;
-      expect(otherItems.map((v) => v.id)).toEqual([otherVoucher.id]);
+      expect(listPayroll.statusCode).toBe(200);
+      const payrollItems = listPayroll.json<{ items: VoucherDTO[] }>().items;
+      expect(payrollItems.map((v) => v.id)).toEqual([payrollVoucher.id]);
 
-      // 5. CSV export includes human-readable type labels & extracted payee/handler
+      // 6. CSV export includes human-readable type labels & extracted payee/handler
       const csvRes = await app.inject({
         method: 'GET',
         url: '/api/ledger/export',
@@ -1684,8 +1719,222 @@ describe('Voucher Lifecycle, Optimistic Locking, Anti-Self-Approval & Ledger Exp
       expect(csvRes.body).toContain(transferVoucher.voucherNo);
       expect(csvRes.body).toContain('对公转账');
       expect(csvRes.body).toContain('远大办公家具有限公司');
-      expect(csvRes.body).toContain(otherVoucher.voucherNo);
-      expect(csvRes.body).toContain(',其他,');
+      expect(csvRes.body).toContain(payrollVoucher.voucherNo);
+      expect(csvRes.body).toContain(',工资单,');
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('supports performance_review (JX-) and salary_adjustment (TX-) full workflow without polluting ledger totals or CSV sums', async () => {
+    const dataDir = createTempDir();
+    const app = await buildApp({ dataDir, demoSeed: true });
+    try {
+      const hr = await loginAs(app, 'hr');
+      const finance = await loginAs(app, 'finance');
+      const boss = await loginAs(app, 'boss');
+
+      // 1. Baseline totalAmountCents before adding non-expenditure vouchers
+      const baselineRes = await app.inject({
+        method: 'GET',
+        url: '/api/vouchers?page=1&pageSize=100',
+        headers: { authorization: `Bearer ${finance.accessToken}` },
+      });
+      expect(baselineRes.statusCode).toBe(200);
+      const baselineTotal = baselineRes.json<{ totalAmountCents: number }>().totalAmountCents;
+
+      // 2. Create performance_review as draft (JX-)
+      const perfCreate = await app.inject({
+        method: 'POST',
+        url: '/api/vouchers',
+        headers: { authorization: `Bearer ${hr.accessToken}` },
+        payload: {
+          type: 'performance_review',
+          department: '研发部',
+          title: '2026年Q4陈明绩效考核',
+          occurredDate: '2026-12-18',
+          items: [
+            {
+              category: '核心业绩',
+              description: '完成年度核心版本上线',
+              itemDate: '2026-12-18',
+              quantity: 60,
+              amountCents: 0,
+              extra: { weightPct: 60, score: 95 },
+            },
+            {
+              category: '团队协作',
+              description: '评审及时、主动带教',
+              itemDate: '2026-12-18',
+              quantity: 40,
+              amountCents: 0,
+              extra: { weightPct: 40, score: 88.5 },
+            },
+          ],
+          formData: {
+            employeeName: '陈明',
+            employeePosition: '高级工程师',
+            cycleType: 'quarterly',
+            reviewPeriod: '2026-Q4',
+            grade: 'A',
+            performanceCoefficient: 1.15,
+            suggestedBonusCents: 500000,
+            evaluatorName: '李总监',
+            evaluationSummary: '表现优异',
+            handlerName: '张敏',
+          },
+        },
+      });
+      expect(perfCreate.statusCode).toBe(201);
+      const perfVoucher = perfCreate.json<{ voucher: VoucherDTO }>().voucher;
+      expect(perfVoucher.voucherNo).toMatch(/^JX-20261218-\d{3}$/);
+      expect(perfVoucher.totalAmountCents).toBe(0);
+      expect(perfVoucher.totalAmountUpper).toBe('零元整');
+      expect(perfVoucher.formData['totalScore']).toBe(92.4);
+
+      // Partial PATCH without items still recomputes/preserves totalScore cleanly
+      const perfPatch = await app.inject({
+        method: 'PATCH',
+        url: `/api/vouchers/${perfVoucher.id}`,
+        headers: { authorization: `Bearer ${hr.accessToken}` },
+        payload: {
+          title: '2026年Q4陈明绩效考核（终版）',
+          version: perfVoucher.version,
+        },
+      });
+      expect(perfPatch.statusCode).toBe(200);
+      const perfUpdated = perfPatch.json<{ voucher: VoucherDTO }>().voucher;
+      expect(perfUpdated.totalAmountCents).toBe(0);
+      expect(perfUpdated.formData['totalScore']).toBe(92.4);
+
+      // Full approval flow: submit -> finance-review -> boss-sign
+      const perfSubmit = await app.inject({
+        method: 'POST',
+        url: `/api/vouchers/${perfUpdated.id}/submit`,
+        headers: { authorization: `Bearer ${hr.accessToken}` },
+        payload: { version: perfUpdated.version },
+      });
+      expect(perfSubmit.statusCode).toBe(200);
+      const perfPendingFin = perfSubmit.json<{ voucher: VoucherDTO }>().voucher;
+
+      const perfFinApprove = await app.inject({
+        method: 'POST',
+        url: `/api/vouchers/${perfPendingFin.id}/finance-review`,
+        headers: { authorization: `Bearer ${finance.accessToken}` },
+        payload: { action: 'approve', comment: '系数核对无误', version: perfPendingFin.version },
+      });
+      expect(perfFinApprove.statusCode).toBe(200);
+      const perfPendingBoss = perfFinApprove.json<{ voucher: VoucherDTO }>().voucher;
+
+      const perfBossSign = await app.inject({
+        method: 'POST',
+        url: `/api/vouchers/${perfPendingBoss.id}/boss-sign`,
+        headers: { authorization: `Bearer ${boss.accessToken}` },
+        payload: {
+          action: 'sign',
+          comment: '同意评定为A级',
+          signatureDataUrl: VALID_PNG_DATA_URL,
+          version: perfPendingBoss.version,
+        },
+      });
+      expect(perfBossSign.statusCode).toBe(200);
+      expect(perfBossSign.json<{ voucher: VoucherDTO }>().voucher.status).toBe('approved');
+
+      // 3. Create salary_adjustment directly submitted (TX-)
+      const salCreate = await app.inject({
+        method: 'POST',
+        url: '/api/vouchers',
+        headers: { authorization: `Bearer ${hr.accessToken}` },
+        payload: {
+          type: 'salary_adjustment',
+          department: '研发部',
+          title: '陈明晋升调薪审批',
+          occurredDate: '2026-12-18',
+          submitImmediately: true,
+          items: [
+            {
+              category: '基本工资',
+              description: '晋升技术主管调档',
+              itemDate: '2026-12-18',
+              amountCents: 1000000,
+              extra: { beforeCents: 800000, afterCents: 1000000 },
+            },
+            {
+              category: '管理津贴',
+              description: '新增团队管理津贴',
+              itemDate: '2026-12-18',
+              amountCents: 200000,
+              extra: { beforeCents: 0, afterCents: 200000 },
+            },
+          ],
+          formData: {
+            employeeName: '陈明',
+            employeePosition: '高级工程师',
+            newPosition: '技术主管',
+            adjustmentType: 'promotion',
+            effectiveMonth: '2027-01',
+            adjustmentReason: '连续两个季度绩效A，承担后端小组管理职责',
+            handlerName: '张敏',
+          },
+        },
+      });
+      expect(salCreate.statusCode).toBe(201);
+      const salVoucher = salCreate.json<{ voucher: VoucherDTO }>().voucher;
+      expect(salVoucher.voucherNo).toMatch(/^TX-20261218-\d{3}$/);
+      expect(salVoucher.totalAmountCents).toBe(0);
+      expect(salVoucher.formData['beforeMonthlyCents']).toBe(800000);
+      expect(salVoucher.formData['afterMonthlyCents']).toBe(1200000);
+      expect(salVoucher.formData['deltaMonthlyCents']).toBe(400000);
+      expect(salVoucher.formData['adjustmentRatioPct']).toBe(50);
+
+      // 4. Filter by each new type
+      const listPerf = await app.inject({
+        method: 'GET',
+        url: '/api/vouchers?type=performance_review',
+        headers: { authorization: `Bearer ${finance.accessToken}` },
+      });
+      expect(listPerf.statusCode).toBe(200);
+      expect(listPerf.json<{ items: VoucherDTO[]; totalAmountCents: number }>().items.map((v) => v.id)).toEqual([perfVoucher.id]);
+      expect(listPerf.json<{ totalAmountCents: number }>().totalAmountCents).toBe(0);
+
+      const listSal = await app.inject({
+        method: 'GET',
+        url: '/api/vouchers?type=salary_adjustment',
+        headers: { authorization: `Bearer ${finance.accessToken}` },
+      });
+      expect(listSal.statusCode).toBe(200);
+      expect(listSal.json<{ items: VoucherDTO[]; totalAmountCents: number }>().items.map((v) => v.id)).toEqual([salVoucher.id]);
+      expect(listSal.json<{ totalAmountCents: number }>().totalAmountCents).toBe(0);
+
+      // 5. Mixed-type list totalAmountCents remains equal to baseline
+      const afterAllRes = await app.inject({
+        method: 'GET',
+        url: '/api/vouchers?page=1&pageSize=100',
+        headers: { authorization: `Bearer ${finance.accessToken}` },
+      });
+      expect(afterAllRes.statusCode).toBe(200);
+      expect(afterAllRes.json<{ totalAmountCents: number }>().totalAmountCents).toBe(baselineTotal);
+
+      // 6. CSV export outputs 0.00 monetary columns + [不计支出] summary + employeeName
+      const csvRes = await app.inject({
+        method: 'GET',
+        url: '/api/ledger/export',
+        headers: { authorization: `Bearer ${finance.accessToken}` },
+      });
+      expect(csvRes.statusCode).toBe(200);
+      const csvLines = csvRes.body.split(/\r?\n/);
+      const perfLine = csvLines.find((l) => l.includes(perfVoucher.voucherNo));
+      const salLine = csvLines.find((l) => l.includes(salVoucher.voucherNo));
+      expect(perfLine).toBeTruthy();
+      expect(perfLine).toContain(',绩效考核,');
+      expect(perfLine).toContain(',陈明,');
+      expect(perfLine).toContain(',0.00,0.00,0.00,');
+      expect(perfLine).toContain('[不计支出] 考核期间 2026-Q4 / 得分 92.4 / 等级 A');
+      expect(salLine).toBeTruthy();
+      expect(salLine).toContain(',薪资调整,');
+      expect(salLine).toContain(',陈明,');
+      expect(salLine).toContain(',0.00,0.00,0.00,');
+      expect(salLine).toContain('[不计支出] 调薪 8000.00→12000.00 (+4000.00) / 生效 2027-01');
     } finally {
       await app.close();
     }
@@ -1795,6 +2044,229 @@ describe('Voucher Lifecycle, Optimistic Locking, Anti-Self-Approval & Ledger Exp
         .trim()
         .split('\r\n');
       expect(dataLines).toHaveLength(26); // 1 header + 25 rows
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('allows applicants (hr & finance) to withdraw from pending_finance or pending_boss back to draft, then edit or void', async () => {
+    const dataDir = createTempDir();
+    const app = await buildApp({ dataDir, demoSeed: true });
+
+    try {
+      const hr = await loginAs(app, 'hr');
+      const finance = await loginAs(app, 'finance');
+      const boss = await loginAs(app, 'boss');
+
+      // 1. HR submits -> withdraws from pending_finance -> edits -> voids
+      const createRes1 = await app.inject({
+        method: 'POST',
+        url: '/api/vouchers',
+        headers: { authorization: `Bearer ${hr.accessToken}` },
+        payload: {
+          type: 'expense',
+          department: '综合部',
+          title: '待审撤回测试单',
+          occurredDate: '2026-12-12',
+          submitImmediately: true,
+          items: [
+            {
+              category: '办公费',
+              description: '打印纸',
+              itemDate: '2026-12-12',
+              amountCents: 10000,
+            },
+          ],
+        },
+      });
+      expect(createRes1.statusCode).toBe(201);
+      const v1 = createRes1.json<{ voucher: VoucherDTO }>().voucher;
+      expect(v1.status).toBe('pending_finance');
+
+      // Another user cannot withdraw HR's voucher
+      const forbidRes = await app.inject({
+        method: 'POST',
+        url: `/api/vouchers/${v1.id}/withdraw`,
+        headers: { authorization: `Bearer ${finance.accessToken}` },
+        payload: { version: v1.version },
+      });
+      expect(forbidRes.statusCode).toBe(403);
+
+      // Stale version fails with 409
+      const staleRes = await app.inject({
+        method: 'POST',
+        url: `/api/vouchers/${v1.id}/withdraw`,
+        headers: { authorization: `Bearer ${hr.accessToken}` },
+        payload: { version: v1.version + 99 },
+      });
+      expect(staleRes.statusCode).toBe(409);
+
+      // HR withdraws from pending_finance
+      const wd1Res = await app.inject({
+        method: 'POST',
+        url: `/api/vouchers/${v1.id}/withdraw`,
+        headers: { authorization: `Bearer ${hr.accessToken}` },
+        payload: { version: v1.version, comment: '金额填错' },
+      });
+      expect(wd1Res.statusCode).toBe(200);
+      const wd1 = wd1Res.json<{ voucher: VoucherDTO }>().voucher;
+      expect(wd1.status).toBe('draft');
+      expect(wd1.approvalLogs?.some((l) => l.action === 'withdraw' && l.fromStatus === 'pending_finance' && l.toStatus === 'draft')).toBe(true);
+
+      // Draft cannot be withdrawn again
+      const wdAgainRes = await app.inject({
+        method: 'POST',
+        url: `/api/vouchers/${v1.id}/withdraw`,
+        headers: { authorization: `Bearer ${hr.accessToken}` },
+        payload: { version: wd1.version },
+      });
+      expect(wdAgainRes.statusCode).toBe(409);
+
+      // After withdrawing, HR can edit and directly void
+      const patchRes = await app.inject({
+        method: 'PATCH',
+        url: `/api/vouchers/${v1.id}`,
+        headers: { authorization: `Bearer ${hr.accessToken}` },
+        payload: { title: '撤回后修改单据', version: wd1.version },
+      });
+      expect(patchRes.statusCode).toBe(200);
+      const patched = patchRes.json<{ voucher: VoucherDTO }>().voucher;
+      expect(patched.title).toBe('撤回后修改单据');
+
+      const voidRes = await app.inject({
+        method: 'POST',
+        url: `/api/vouchers/${v1.id}/void`,
+        headers: { authorization: `Bearer ${hr.accessToken}` },
+        payload: { version: patched.version },
+      });
+      expect(voidRes.statusCode).toBe(200);
+      expect(voidRes.json<{ voucher: VoucherDTO }>().voucher.status).toBe('voided');
+
+      // 2. HR submits -> Finance approves to pending_boss -> HR withdraws from pending_boss
+      // Prior finance approval metadata is cleared on voucher row while audit log keeps history
+      const createRes2 = await app.inject({
+        method: 'POST',
+        url: '/api/vouchers',
+        headers: { authorization: `Bearer ${hr.accessToken}` },
+        payload: {
+          type: 'expense',
+          department: '综合部',
+          title: '待老板签撤回测试单',
+          occurredDate: '2026-12-12',
+          submitImmediately: true,
+          items: [
+            {
+              category: '招待费',
+              description: '餐费',
+              itemDate: '2026-12-12',
+              amountCents: 20000,
+            },
+          ],
+        },
+      });
+      const v2 = createRes2.json<{ voucher: VoucherDTO }>().voucher;
+
+      const finApproveRes = await app.inject({
+        method: 'POST',
+        url: `/api/vouchers/${v2.id}/finance-review`,
+        headers: { authorization: `Bearer ${finance.accessToken}` },
+        payload: { action: 'approve', version: v2.version, comment: '初审OK' },
+      });
+      expect(finApproveRes.statusCode).toBe(200);
+      const v2Boss = finApproveRes.json<{ voucher: VoucherDTO }>().voucher;
+      expect(v2Boss.status).toBe('pending_boss');
+      expect(v2Boss.financeReviewerId).toBe(finance.userId);
+
+      const wd2Res = await app.inject({
+        method: 'POST',
+        url: `/api/vouchers/${v2.id}/withdraw`,
+        headers: { authorization: `Bearer ${hr.accessToken}` },
+        payload: { version: v2Boss.version },
+      });
+      expect(wd2Res.statusCode).toBe(200);
+      const wd2 = wd2Res.json<{ voucher: VoucherDTO }>().voucher;
+      expect(wd2.status).toBe('draft');
+      expect(wd2.financeReviewerId).toBeNull();
+      expect(wd2.financeReviewedAt).toBeNull();
+      expect(wd2.financeRemark).toBeNull();
+      expect(wd2.approvalLogs?.some((l) => l.action === 'finance_approve')).toBe(true);
+      expect(wd2.approvalLogs?.some((l) => l.action === 'withdraw' && l.fromStatus === 'pending_boss')).toBe(true);
+
+      await app.notifyQueue.drain();
+      const bossFeed = app.notifyQueue.getMockFeed?.(boss.userId) ?? [];
+      const financeFeed = app.notifyQueue.getMockFeed?.(finance.userId) ?? [];
+      expect(bossFeed.some((item) => item.voucherId === v2.id && item.title.includes('撤回'))).toBe(true);
+      expect(financeFeed.some((item) => item.voucherId === v2.id && item.title.includes('撤回'))).toBe(true);
+
+      // 3. Finance can withdraw their own pending_finance voucher even with allowSelfApproval = false
+      const finCreateRes = await app.inject({
+        method: 'POST',
+        url: '/api/vouchers',
+        headers: { authorization: `Bearer ${finance.accessToken}` },
+        payload: {
+          type: 'expense',
+          department: '财务部',
+          title: '财务本人提单撤回',
+          occurredDate: '2026-12-12',
+          submitImmediately: true,
+          items: [
+            {
+              category: '办公费',
+              description: '凭证装订线',
+              itemDate: '2026-12-12',
+              amountCents: 3500,
+            },
+          ],
+        },
+      });
+      const vFin = finCreateRes.json<{ voucher: VoucherDTO }>().voucher;
+      const finWdRes = await app.inject({
+        method: 'POST',
+        url: `/api/vouchers/${vFin.id}/withdraw`,
+        headers: { authorization: `Bearer ${finance.accessToken}` },
+        payload: { version: vFin.version },
+      });
+      expect(finWdRes.statusCode).toBe(200);
+      expect(finWdRes.json<{ voucher: VoucherDTO }>().voucher.status).toBe('draft');
+
+      // 4. Approved voucher cannot be withdrawn
+      const v3Res = await app.inject({
+        method: 'POST',
+        url: '/api/vouchers',
+        headers: { authorization: `Bearer ${hr.accessToken}` },
+        payload: {
+          type: 'expense',
+          department: '综合部',
+          title: '已归档不可撤回',
+          occurredDate: '2026-12-12',
+          submitImmediately: true,
+          items: [{ category: '办公费', description: '墨盒', itemDate: '2026-12-12', amountCents: 5000 }],
+        },
+      });
+      const v3 = v3Res.json<{ voucher: VoucherDTO }>().voucher;
+      const v3Boss = (
+        await app.inject({
+          method: 'POST',
+          url: `/api/vouchers/${v3.id}/finance-review`,
+          headers: { authorization: `Bearer ${finance.accessToken}` },
+          payload: { action: 'approve', version: v3.version },
+        })
+      ).json<{ voucher: VoucherDTO }>().voucher;
+      const v3Approved = (
+        await app.inject({
+          method: 'POST',
+          url: `/api/vouchers/${v3.id}/boss-sign`,
+          headers: { authorization: `Bearer ${boss.accessToken}` },
+          payload: { action: 'approve', version: v3Boss.version, signatureDataUrl: VALID_PNG_DATA_URL },
+        })
+      ).json<{ voucher: VoucherDTO }>().voucher;
+      const wdApprovedRes = await app.inject({
+        method: 'POST',
+        url: `/api/vouchers/${v3.id}/withdraw`,
+        headers: { authorization: `Bearer ${hr.accessToken}` },
+        payload: { version: v3Approved.version },
+      });
+      expect(wdApprovedRes.statusCode).toBe(409);
     } finally {
       await app.close();
     }

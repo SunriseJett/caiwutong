@@ -275,6 +275,31 @@ export async function vouchersRoutes(app: FastifyInstance): Promise<void> {
   );
 
   app.post<{ Params: { id: string } }>(
+    '/api/vouchers/:id/withdraw',
+    { preHandler: [authenticate, requireRole('hr', 'finance')] },
+    async (request, reply) => {
+      const parsed = optionalVersionCommentSchema.safeParse(request.body ?? {});
+      if (!parsed.success) {
+        return reply.code(400).send({
+          error: 'VALIDATION_ERROR',
+          message: parsed.error.issues[0]?.message ?? '撤回参数校验失败',
+        });
+      }
+
+      try {
+        const voucher = app.voucherService.withdraw(
+          request.params.id,
+          parsed.data,
+          request.currentUser!,
+        );
+        return reply.code(200).send({ voucher });
+      } catch (err) {
+        return handleVoucherError(reply, err);
+      }
+    },
+  );
+
+  app.post<{ Params: { id: string } }>(
     '/api/vouchers/:id/void',
     { preHandler: [authenticate, requireRole('hr', 'finance')] },
     async (request, reply) => {

@@ -2,8 +2,8 @@ import type { UserRole, VoucherStatus } from './types.js';
 
 export const ALLOWED_TRANSITIONS: Record<VoucherStatus, readonly VoucherStatus[]> = {
   draft: ['pending_finance', 'voided'],
-  pending_finance: ['pending_boss', 'rejected'],
-  pending_boss: ['approved', 'rejected'],
+  pending_finance: ['pending_boss', 'rejected', 'draft'],
+  pending_boss: ['approved', 'rejected', 'draft'],
   approved: [],
   rejected: ['pending_finance', 'voided'],
   paid: [],

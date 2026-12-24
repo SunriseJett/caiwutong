@@ -828,4 +828,68 @@ describe('qrcode-svg and UI shell components', () => {
     expect(refreshedUser?.username).toBe('boss');
     expect(refreshCalls).toEqual(['/api/auth/session', '/api/auth/refresh', '/api/settings']);
   });
+
+  it('renders system version footer on LoginView and AppShell with server mismatch hint', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === '/api/health') {
+          return jsonResponse({ ok: true, demoMode: false }, 200);
+        }
+        if (url === '/api/app/version') {
+          return jsonResponse(
+            {
+              version: '0.2.0',
+              hasApk: false,
+              filename: null,
+              downloadUrl: null,
+              sizeBytes: null,
+            },
+            200,
+          );
+        }
+        return jsonResponse({}, 404);
+      }),
+    );
+
+    const router = createAppRouter(createMemoryHistory());
+    await router.push('/login');
+    await router.isReady();
+
+    const loginWrapper = mount(LoginView, {
+      global: { plugins: [router] },
+    });
+    await flushPromises();
+    expect(loginWrapper.find('[data-testid="login-version-footer"]').text()).toContain('v0.1.0');
+    loginWrapper.unmount();
+
+    const auth = useAuthStore();
+    auth.user.value = makeUser({ roles: ['finance'] });
+    auth.settings.value = {
+      companyName: '财务通',
+      demoMode: false,
+      allowSelfApproval: false,
+      wecomEnabled: false,
+      wecomCorpId: '',
+      wecomAgentId: '',
+      wecomHasSecret: false,
+      wecomCallbackBaseUrl: '',
+      wecomNotifyEvents: [],
+      voucherRetentionDays: 3650,
+    } as never;
+
+    const shellWrapper = mount(AppShell, {
+      global: { plugins: [router] },
+    });
+    await flushPromises();
+
+    const footer = shellWrapper.find('[data-testid="app-version-footer"]');
+    expect(footer.exists()).toBe(true);
+    expect(footer.text()).toContain('v0.1.0');
+    expect(footer.text()).toContain('服务端 v0.2.0');
+    expect(footer.text()).not.toContain('财务通 · 财务通');
+    expect(footer.classes()).toContain('print:hidden');
+    shellWrapper.unmount();
+  });
 });
