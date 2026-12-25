@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { centsToChineseUpper, type UserRole } from '@caiwutong/shared';
-import { count } from 'drizzle-orm';
+import { count, inArray } from 'drizzle-orm';
 import type { AppDb } from './index.js';
 import { approvalLogs, systemSettings, users, voucherItems, vouchers } from './schema.js';
 import { hashPassword } from '../services/auth.service.js';
@@ -159,6 +159,14 @@ export const DEMO_SEED_ACCOUNTS: readonly DemoAccountDef[] = [
     password: DEMO_DEFAULT_PASSWORD,
   },
   {
+    id: 'demo-user-rd',
+    username: 'rd',
+    realName: '陈工',
+    phone: '13800000005',
+    roles: ['rd'],
+    password: DEMO_DEFAULT_PASSWORD,
+  },
+  {
     id: 'demo-user-finance',
     username: 'finance',
     realName: '李会计',
@@ -225,6 +233,65 @@ export async function seedDatabase(appDb: AppDb, opts: { demoSeed: boolean }): P
 
   const existingUsers = appDb.db.select({ total: count() }).from(users).get();
   if ((existingUsers?.total ?? 0) > 0) {
+    if (!opts.demoSeed) {
+      return;
+    }
+
+    const legacyDemoIds = [
+      'demo-user-hr',
+      'demo-user-finance',
+      'demo-user-boss',
+      'demo-user-admin',
+    ];
+    const hasLegacyDemoUser = appDb.db
+      .select({ id: users.id })
+      .from(users)
+      .where(inArray(users.id, legacyDemoIds))
+      .get();
+    if (!hasLegacyDemoUser) {
+      return;
+    }
+
+    const existingRows = appDb.db
+      .select({ id: users.id, username: users.username })
+      .from(users)
+      .all();
+    const existingIds = new Set(existingRows.map((r) => r.id));
+    const existingUsernames = new Set(existingRows.map((r) => r.username));
+
+    const missingAccounts = DEMO_SEED_ACCOUNTS.filter(
+      (account) => !existingIds.has(account.id) && !existingUsernames.has(account.username),
+    );
+    if (missingAccounts.length === 0) {
+      return;
+    }
+
+    const missingHashes = await Promise.all(
+      missingAccounts.map((account) => hashPassword(account.password)),
+    );
+
+    appDb.sqlite.transaction(() => {
+      for (let i = 0; i < missingAccounts.length; i += 1) {
+        const account = missingAccounts[i]!;
+        const passwordHash = missingHashes[i]!;
+        appDb.db
+          .insert(users)
+          .values({
+            id: account.id,
+            username: account.username,
+            passwordHash,
+            realName: account.realName,
+            phone: account.phone,
+            wecomUserId: null,
+            rolesJson: JSON.stringify(account.roles),
+            isActive: true,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          })
+          .onConflictDoNothing()
+          .run();
+      }
+    })();
     return;
   }
 

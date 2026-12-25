@@ -1,4 +1,12 @@
-export type UserRole = 'hr' | 'finance' | 'boss' | 'admin';
+export type UserRole = 'hr' | 'rd' | 'finance' | 'boss' | 'admin';
+
+export function canCreateVoucherRole(roles: readonly UserRole[]): boolean {
+  return roles.includes('hr') || roles.includes('finance') || roles.includes('rd');
+}
+
+export function isRdOnlyRole(roles: readonly UserRole[]): boolean {
+  return roles.includes('rd') && !roles.includes('hr') && !roles.includes('finance');
+}
 
 export type VoucherType =
   | 'expense'

@@ -71,7 +71,7 @@ function createHistoricalDateSchema(label: string) {
     });
 }
 
-export const userRoleSchema = z.enum(['hr', 'finance', 'boss', 'admin']);
+export const userRoleSchema = z.enum(['hr', 'rd', 'finance', 'boss', 'admin']);
 export const voucherTypeSchema = z.enum([
   'expense',
   'travel',

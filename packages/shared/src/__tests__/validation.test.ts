@@ -44,7 +44,9 @@ import {
   reviewActionSchema,
   updateSettingsSchema,
   updateVoucherSchema,
+  userRoleSchema,
 } from '../validation.js';
+import { canCreateVoucherRole, isRdOnlyRole } from '../types.js';
 
 describe('validation schemas', () => {
   it('enforces items >= 1 and amountCents > 0 on createVoucherSchema', () => {
@@ -856,5 +858,34 @@ describe('validation schemas', () => {
     expect(validateEffectiveMonth('2027-12', fixedToday)).toBeNull();
     expect(validateEffectiveMonth('2017-12', fixedToday)).toContain('2018-01');
     expect(validateEffectiveMonth('2028-01', fixedToday)).toContain('2027-12');
+  });
+
+  it('accepts rd role in schemas and evaluates creator / rd-only role helpers', () => {
+    expect(userRoleSchema.safeParse('rd').success).toBe(true);
+    expect(
+      createUserSchema.safeParse({
+        username: 'rd_member',
+        password: 'password123',
+        realName: '陈工',
+        roles: ['rd'],
+      }).success,
+    ).toBe(true);
+
+    expect(canCreateVoucherRole(['rd'])).toBe(true);
+    expect(canCreateVoucherRole(['rd', 'hr'])).toBe(true);
+    expect(canCreateVoucherRole(['rd', 'finance'])).toBe(true);
+    expect(canCreateVoucherRole(['rd', 'boss'])).toBe(true);
+    expect(canCreateVoucherRole(['hr'])).toBe(true);
+    expect(canCreateVoucherRole(['boss'])).toBe(false);
+    expect(canCreateVoucherRole(['admin'])).toBe(false);
+
+    expect(isRdOnlyRole(['rd'])).toBe(true);
+    expect(isRdOnlyRole(['rd', 'boss'])).toBe(true);
+    expect(isRdOnlyRole(['rd', 'admin'])).toBe(true);
+    expect(isRdOnlyRole(['rd', 'hr'])).toBe(false);
+    expect(isRdOnlyRole(['rd', 'finance'])).toBe(false);
+    expect(isRdOnlyRole(['hr'])).toBe(false);
+    expect(isRdOnlyRole(['boss'])).toBe(false);
+    expect(isRdOnlyRole(['admin'])).toBe(false);
   });
 });

@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { RouterLink } from 'vue-router';
 import {
   FIELD_MAX_LENGTH,
+  canCreateVoucherRole,
   formatCentsToYuan,
   type VoucherDTO,
 } from '@caiwutong/shared';
@@ -63,7 +64,7 @@ const canReview = computed(
 const isOwnApplicantVoucher = computed(() =>
   Boolean(
     detail.value &&
-      (auth.hasRole('hr') || auth.hasRole('finance')) &&
+      canCreateVoucherRole(auth.user.value?.roles ?? []) &&
       detail.value.applicantId === auth.user.value?.id,
   ),
 );

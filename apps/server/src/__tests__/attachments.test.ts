@@ -798,4 +798,124 @@ describe('Private Attachments & Signature Storage Security', () => {
       await app.close();
     }
   });
+
+  it('allows rd role to upload/read/delete own invoice attachment and blocks payment_receipt or other users assets', async () => {
+    const dataDir = createTempDir();
+    const app = await buildApp({ dataDir, demoSeed: true });
+
+    try {
+      const hr = await loginAs(app, 'hr');
+      const rd = await loginAs(app, 'rd');
+
+      const rdVoucher = await createExpenseDraft(app, rd.accessToken, '研发部发票附件权限测试');
+      const hrVoucher = await createExpenseDraft(app, hr.accessToken, '行政发票附件隔离测试');
+
+      const invoiceMp = buildMultipartPayload([
+        { name: 'kind', value: 'invoice' },
+        {
+          name: 'file',
+          filename: 'rd-invoice.png',
+          contentType: 'image/png',
+          content: VALID_PNG_BYTES,
+        },
+      ]);
+
+      // rd can upload own invoice
+      const rdUpRes = await app.inject({
+        method: 'POST',
+        url: `/api/vouchers/${rdVoucher.id}/attachments`,
+        headers: {
+          authorization: `Bearer ${rd.accessToken}`,
+          'content-type': invoiceMp.contentType,
+        },
+        payload: invoiceMp.payload,
+      });
+      expect(rdUpRes.statusCode).toBe(201);
+      const rdAttId = rdUpRes.json<{ attachment: AttachmentDTO }>().attachment.id;
+
+      // rd can read own invoice file
+      const rdReadRes = await app.inject({
+        method: 'GET',
+        url: `/api/attachments/${rdAttId}/file`,
+        headers: { authorization: `Bearer ${rd.accessToken}` },
+      });
+      expect(rdReadRes.statusCode).toBe(200);
+
+      // rd cannot upload payment_receipt
+      const receiptMp = buildMultipartPayload([
+        { name: 'kind', value: 'payment_receipt' },
+        {
+          name: 'file',
+          filename: 'receipt.png',
+          contentType: 'image/png',
+          content: VALID_PNG_BYTES,
+        },
+      ]);
+      const rdReceiptRes = await app.inject({
+        method: 'POST',
+        url: `/api/vouchers/${rdVoucher.id}/attachments`,
+        headers: {
+          authorization: `Bearer ${rd.accessToken}`,
+          'content-type': receiptMp.contentType,
+        },
+        payload: receiptMp.payload,
+      });
+      expect(rdReceiptRes.statusCode).toBe(403);
+
+      // hr uploads on hrVoucher -> rd cannot read or delete hr's attachment, nor upload onto hrVoucher
+      const hrUpRes = await app.inject({
+        method: 'POST',
+        url: `/api/vouchers/${hrVoucher.id}/attachments`,
+        headers: {
+          authorization: `Bearer ${hr.accessToken}`,
+          'content-type': invoiceMp.contentType,
+        },
+        payload: invoiceMp.payload,
+      });
+      expect(hrUpRes.statusCode).toBe(201);
+      const hrAttId = hrUpRes.json<{ attachment: AttachmentDTO }>().attachment.id;
+
+      expect(
+        (
+          await app.inject({
+            method: 'POST',
+            url: `/api/vouchers/${hrVoucher.id}/attachments`,
+            headers: {
+              authorization: `Bearer ${rd.accessToken}`,
+              'content-type': invoiceMp.contentType,
+            },
+            payload: invoiceMp.payload,
+          })
+        ).statusCode,
+      ).toBe(403);
+      expect(
+        (
+          await app.inject({
+            method: 'GET',
+            url: `/api/attachments/${hrAttId}/file`,
+            headers: { authorization: `Bearer ${rd.accessToken}` },
+          })
+        ).statusCode,
+      ).toBe(403);
+      expect(
+        (
+          await app.inject({
+            method: 'DELETE',
+            url: `/api/attachments/${hrAttId}`,
+            headers: { authorization: `Bearer ${rd.accessToken}` },
+          })
+        ).statusCode,
+      ).toBe(403);
+
+      // rd can delete own invoice
+      const rdDelRes = await app.inject({
+        method: 'DELETE',
+        url: `/api/attachments/${rdAttId}`,
+        headers: { authorization: `Bearer ${rd.accessToken}` },
+      });
+      expect(rdDelRes.statusCode).toBe(200);
+    } finally {
+      await app.close();
+    }
+  });
 });

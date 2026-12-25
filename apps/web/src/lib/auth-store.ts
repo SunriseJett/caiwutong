@@ -60,7 +60,7 @@ export function getDefaultRouteForUser(target: UserDTO | null | undefined): stri
   if (target.roles.includes('finance')) {
     return '/finance';
   }
-  if (target.roles.includes('hr')) {
+  if (target.roles.includes('hr') || target.roles.includes('rd')) {
     return '/vouchers/new';
   }
   if (target.roles.includes('admin')) {

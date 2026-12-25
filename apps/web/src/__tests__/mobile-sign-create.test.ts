@@ -2505,4 +2505,161 @@ describe('Task 9: Image compression, SignaturePad, VoucherCreateView, BossSignLi
     expect(detailWrap.text()).toContain('95 分');
     detailWrap.unmount();
   });
+
+  it('restricts rd-only user to 日常报销 and 我的单据记录, supports demo role switching, detail actions, and SettingsView rd badge', async () => {
+    const rdUser = makeUser({ id: 'u-rd', username: 'rd', realName: '陈工', roles: ['rd'] });
+    const hrUser = makeUser({ id: 'u-hr', username: 'hr', realName: '张敏', roles: ['hr'] });
+    const adminUser = makeUser({ id: 'u-admin', username: 'admin', realName: '系统管理员', roles: ['admin'] });
+    const postedPayloads: Array<Record<string, unknown>> = [];
+    let paidLoanFetchCount = 0;
+
+    const rdDraft = makeVoucher({
+      id: 'v-rd-draft',
+      voucherNo: 'FY-20261224-010',
+      type: 'expense',
+      status: 'draft',
+      applicantId: rdUser.id,
+      applicantName: rdUser.realName,
+      department: '研发部',
+      title: '测试机配件报销',
+      totalAmountCents: 15000,
+    });
+    const rdPending = makeVoucher({
+      id: 'v-rd-pending',
+      voucherNo: 'FY-20261224-011',
+      type: 'expense',
+      status: 'pending_finance',
+      applicantId: rdUser.id,
+      applicantName: rdUser.realName,
+      department: '研发部',
+      title: '开发工具续费',
+      totalAmountCents: 30000,
+    });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = (init?.method ?? 'GET').toUpperCase();
+        if (url === '/api/auth/session') {
+          return jsonResponse({ authenticated: true, user: rdUser, canRefresh: false });
+        }
+        if (url === '/api/settings') {
+          return jsonResponse(makeSettings({ demoMode: true }));
+        }
+        if (url === '/api/auth/login' && method === 'POST') {
+          const body = JSON.parse(String(init?.body ?? '{}')) as { username?: string };
+          return jsonResponse({ user: body.username === 'rd' ? rdUser : hrUser });
+        }
+        if (url.startsWith('/api/vouchers?type=payment&status=approved&mine=true')) {
+          paidLoanFetchCount += 1;
+          return jsonResponse({ items: [], total: 0, page: 1, pageSize: 100 });
+        }
+        if (url.startsWith('/api/vouchers?mine=true')) {
+          return jsonResponse({ items: [rdDraft, rdPending], total: 2, page: 1, pageSize: 20 });
+        }
+        if (url === '/api/vouchers' && method === 'POST') {
+          const payload = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+          postedPayloads.push(payload);
+          return jsonResponse({ voucher: { ...rdDraft, id: 'v-rd-created', voucherNo: 'FY-20261224-012' } }, 201);
+        }
+        if (url === '/api/vouchers/v-rd-draft' && method === 'GET') {
+          return jsonResponse({ voucher: rdDraft });
+        }
+        if (url === '/api/vouchers/v-rd-pending' && method === 'GET') {
+          return jsonResponse({ voucher: rdPending });
+        }
+        if (url === '/api/users' && method === 'GET') {
+          return jsonResponse({ users: [adminUser, rdUser] });
+        }
+        if (url === '/api/app/version') {
+          return jsonResponse({ version: '0.1.0', hasApk: false, filename: null, downloadUrl: null, sizeBytes: null });
+        }
+        return jsonResponse({});
+      }),
+    );
+
+    const auth = useAuthStore();
+    await auth.initAuth();
+    const router = createAppRouter(createMemoryHistory());
+    await router.push('/vouchers/new');
+    await router.isReady();
+
+    // 1. rd-only sees only 日常报销 and 我的单据记录 tabs, defaults dept to 研发部, skips paid loan fetch
+    const wrapper = mount(VoucherCreateView, { global: { plugins: [router] } });
+    await flushPromises();
+    expect(wrapper.find('[data-testid="type-tab-expense"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="type-tab-records"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="type-tab-travel"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="type-tab-payment"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="type-tab-corporate_transfer"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="type-tab-payroll"]').exists()).toBe(false);
+    expect((wrapper.get('[data-testid="field-department"]').element as HTMLSelectElement).value).toBe('研发部');
+    expect((wrapper.get('[data-testid="field-actual-claimant"]').element as HTMLInputElement).value).toBe('陈工');
+    expect(paidLoanFetchCount).toBe(0);
+    expect(wrapper.text()).toContain('新建报销单据');
+    expect(wrapper.text()).toContain('合计报销金额');
+
+    // Submit an expense voucher as rd
+    await wrapper.get('[data-testid="field-title"]').setValue('研发部耗材报销');
+    await wrapper.get('[data-testid="item-desc-0"]').setValue('USB 调试线');
+    await wrapper.get('[data-testid="item-amount-0"]').setValue('120.50');
+    await wrapper.get('[data-testid="save-draft-btn"]').trigger('click');
+    await flushPromises();
+    expect(postedPayloads[0]).toMatchObject({
+      type: 'expense',
+      department: '研发部',
+      title: '研发部耗材报销',
+      formData: expect.objectContaining({ actualClaimant: '陈工' }),
+    });
+
+    // Exit edit mode into 我的单据记录 -> my-filter-type is hidden for rd-only
+    await wrapper.get('[data-testid="cancel-edit-btn"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.find('[data-testid="my-vouchers-panel"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="my-filter-type"]').exists()).toBe(false);
+
+    // 2. Switching demo user rd -> hr (on travel tab) -> rd resets activeType back to expense
+    await auth.loginDemo('hr');
+    await flushPromises();
+    expect(wrapper.find('[data-testid="type-tab-travel"]').exists()).toBe(true);
+    expect(paidLoanFetchCount).toBeGreaterThanOrEqual(1);
+    await wrapper.get('[data-testid="type-tab-travel"]').trigger('click');
+    expect((wrapper.get('[data-testid="type-tab-travel"]').element as HTMLButtonElement).getAttribute('aria-selected')).toBe('true');
+
+    await auth.loginDemo('rd');
+    await flushPromises();
+    expect(wrapper.find('[data-testid="type-tab-travel"]').exists()).toBe(false);
+    expect((wrapper.get('[data-testid="type-tab-expense"]').element as HTMLButtonElement).getAttribute('aria-selected')).toBe('true');
+    expect((wrapper.get('[data-testid="field-department"]').element as HTMLSelectElement).value).toBe('研发部');
+    wrapper.unmount();
+
+    // 3. VoucherDetailSignView shows edit/void on rd draft and withdraw on rd pending
+    await router.push('/vouchers/v-rd-draft');
+    await flushPromises();
+    const draftDetail = mount(VoucherDetailSignView, { global: { plugins: [router] } });
+    await flushPromises();
+    expect(draftDetail.find('[data-testid="detail-edit-voucher-btn"]').exists()).toBe(true);
+    expect(draftDetail.text()).toContain('作废');
+    draftDetail.unmount();
+
+    await router.push('/vouchers/v-rd-pending');
+    await flushPromises();
+    const pendingDetail = mount(VoucherDetailSignView, { global: { plugins: [router] } });
+    await flushPromises();
+    expect(pendingDetail.find('[data-testid="detail-withdraw-voucher-btn"]').exists()).toBe(true);
+    pendingDetail.unmount();
+
+    // 4. SettingsView lists 研发报销 option and renders 研发报销 badge
+    auth.user.value = adminUser;
+    await router.push('/settings');
+    await flushPromises();
+    const settingsWrap = mount(SettingsView, { global: { plugins: [router] } });
+    await flushPromises();
+    expect(settingsWrap.text()).toContain('研发报销');
+    await settingsWrap.get('[data-testid="open-new-user-btn"]').trigger('click');
+    await flushPromises();
+    expect(settingsWrap.text()).toContain('研发报销');
+    settingsWrap.unmount();
+  });
 });

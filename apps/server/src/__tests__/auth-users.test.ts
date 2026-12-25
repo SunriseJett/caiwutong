@@ -2,10 +2,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
+import { eq } from 'drizzle-orm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildApp } from '../app.js';
 import { ensureDailyBackup, initDb, vacuumBackup } from '../db/index.js';
-import { vouchers } from '../db/schema.js';
+import { users, vouchers } from '../db/schema.js';
 import { DEMO_SEED_ACCOUNTS } from '../db/seed.js';
 
 const tempDirs: string[] = [];
@@ -43,7 +44,7 @@ function parseSetCookies(header: string | string[] | undefined): Record<string, 
 }
 
 describe('Auth, Refresh Token Rotation, RBAC & SQLite Backup', () => {
-  it('seeds demo accounts (admin, boss, finance, hr) when demoSeed is enabled', async () => {
+  it('seeds demo accounts (admin, boss, finance, hr, rd) when demoSeed is enabled', async () => {
     const dataDir = createTempDir();
     const app = await buildApp({ dataDir, demoSeed: true });
 
@@ -73,7 +74,7 @@ describe('Auth, Refresh Token Rotation, RBAC & SQLite Backup', () => {
       expect(usersRes.statusCode).toBe(200);
       const { users } = usersRes.json<{ users: Array<{ username: string; roles: string[] }> }>();
       const usernames = users.map((u) => u.username);
-      expect(usernames).toEqual(expect.arrayContaining(['admin', 'boss', 'finance', 'hr']));
+      expect(usernames).toEqual(expect.arrayContaining(['admin', 'boss', 'finance', 'hr', 'rd']));
 
       // Verify each demo user can actually log in
       for (const account of DEMO_SEED_ACCOUNTS) {
@@ -744,6 +745,83 @@ describe('Auth, Refresh Token Rotation, RBAC & SQLite Backup', () => {
       expect(badPatchRes.statusCode).toBe(400);
     } finally {
       await app.close();
+    }
+  });
+
+  it('backfills missing rd demo account in existing demo DBs without injecting into production DBs, and supports rd role CRUD', async () => {
+    // 1. Existing demo DB missing demo-user-rd -> backfilled on restart with demoSeed: true
+    const demoDir = createTempDir();
+    const app1 = await buildApp({ dataDir: demoDir, demoSeed: true });
+    app1.appDb.db.delete(users).where(eq(users.id, 'demo-user-rd')).run();
+    expect(
+      app1.appDb.db.select().from(users).where(eq(users.id, 'demo-user-rd')).get(),
+    ).toBeUndefined();
+    await app1.close();
+
+    const app2 = await buildApp({ dataDir: demoDir, demoSeed: true });
+    try {
+      const rdSeed = DEMO_SEED_ACCOUNTS.find((a) => a.username === 'rd')!;
+      const rdLogin = await app2.inject({
+        method: 'POST',
+        url: '/api/auth/login',
+        payload: { username: 'rd', password: rdSeed.password, clientType: 'android' },
+      });
+      expect(rdLogin.statusCode).toBe(200);
+      expect(rdLogin.json<{ user: { roles: string[]; realName: string } }>().user.roles).toEqual([
+        'rd',
+      ]);
+      expect(rdLogin.json<{ user: { roles: string[]; realName: string } }>().user.realName).toBe(
+        '陈工',
+      );
+
+      // Admin can create and update a user with roles: ['rd']
+      const adminSeed = DEMO_SEED_ACCOUNTS.find((a) => a.username === 'admin')!;
+      const adminLogin = await app2.inject({
+        method: 'POST',
+        url: '/api/auth/login',
+        payload: { username: 'admin', password: adminSeed.password, clientType: 'android' },
+      });
+      const { accessToken: adminToken } = adminLogin.json<{ accessToken: string }>();
+
+      const createRdRes = await app2.inject({
+        method: 'POST',
+        url: '/api/users',
+        headers: { authorization: `Bearer ${adminToken}` },
+        payload: {
+          username: 'rd_extra',
+          password: 'password123',
+          realName: '林研发',
+          roles: ['rd'],
+        },
+      });
+      expect(createRdRes.statusCode).toBe(201);
+      const createdId = createRdRes.json<{ user: { id: string; roles: string[] } }>().user.id;
+      expect(createRdRes.json<{ user: { roles: string[] } }>().user.roles).toEqual(['rd']);
+
+      const patchRdRes = await app2.inject({
+        method: 'PATCH',
+        url: `/api/users/${createdId}`,
+        headers: { authorization: `Bearer ${adminToken}` },
+        payload: { roles: ['rd', 'hr'] },
+      });
+      expect(patchRdRes.statusCode).toBe(200);
+      expect(patchRdRes.json<{ user: { roles: string[] } }>().user.roles).toEqual(['rd', 'hr']);
+    } finally {
+      await app2.close();
+    }
+
+    // 2. Production DB (initial-admin only) restarted with demoSeed: true must NOT get demo users
+    const prodDir = createTempDir();
+    process.env.INITIAL_ADMIN_PASSWORD = 'prod-admin-password-1';
+    const prodApp1 = await buildApp({ dataDir: prodDir, demoSeed: false });
+    await prodApp1.close();
+
+    const prodApp2 = await buildApp({ dataDir: prodDir, demoSeed: true });
+    try {
+      const allProdUsers = prodApp2.appDb.db.select({ username: users.username }).from(users).all();
+      expect(allProdUsers.map((u) => u.username)).toEqual(['admin']);
+    } finally {
+      await prodApp2.close();
     }
   });
 });

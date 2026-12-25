@@ -16,6 +16,7 @@ interface NavItem {
 
 const ROLE_LABELS: Record<UserRole, string> = {
   hr: '行政',
+  rd: '研发部',
   finance: '财务',
   boss: '老板',
   admin: '管理员',
@@ -23,6 +24,7 @@ const ROLE_LABELS: Record<UserRole, string> = {
 
 const DEMO_SWITCH_USERS = [
   { username: 'hr', label: '行政·张敏' },
+  { username: 'rd', label: '研发部·陈工' },
   { username: 'finance', label: '财务·李会计' },
   { username: 'boss', label: '老板·王总' },
   { username: 'admin', label: '系统管理员' },
@@ -42,9 +44,11 @@ const userRolesText = computed(() =>
 
 const navItems = computed<NavItem[]>(() => {
   const isHr = auth.hasRole('hr');
+  const isRd = auth.hasRole('rd');
   const isFinance = auth.hasRole('finance');
   const isBoss = auth.hasRole('boss');
   const isAdmin = auth.hasRole('admin');
+  const isRdOnly = isRd && !isHr && !isFinance;
 
   return [
     {
@@ -67,9 +71,9 @@ const navItems = computed<NavItem[]>(() => {
     },
     {
       to: '/vouchers/new',
-      label: '新建报销/付款',
-      mobileLabel: '新建',
-      visible: isHr || isFinance,
+      label: isRdOnly ? '日常报销' : '新建报销/付款',
+      mobileLabel: isRdOnly ? '报销' : '新建',
+      visible: isHr || isFinance || isRd,
     },
     {
       to: '/settings',

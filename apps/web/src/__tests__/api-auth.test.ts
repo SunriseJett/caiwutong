@@ -38,7 +38,7 @@ import {
   setServerBaseUrl,
   setStoredTokens,
 } from '../lib/api';
-import { resetAuthStoreForTest, useAuthStore } from '../lib/auth-store';
+import { getDefaultRouteForUser, resetAuthStoreForTest, useAuthStore } from '../lib/auth-store';
 import { buildQrSvgData, encodeQrMatrix, renderQrCodeSvg } from '../lib/qrcode-svg';
 import { createAppRouter } from '../router';
 import App from '../App.vue';
@@ -891,5 +891,84 @@ describe('qrcode-svg and UI shell components', () => {
     expect(footer.text()).not.toContain('财务通 · 财务通');
     expect(footer.classes()).toContain('print:hidden');
     shellWrapper.unmount();
+  });
+
+  it('routes rd role to /vouchers/new, enforces route guards, and shows rd labels in AppShell and LoginView', async () => {
+    const rdUser = makeUser({ id: 'u-rd', username: 'rd', realName: '陈工', roles: ['rd'] });
+    expect(getDefaultRouteForUser(rdUser)).toBe('/vouchers/new');
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === '/api/health') {
+          return jsonResponse({ ok: true, demoMode: true }, 200);
+        }
+        if (url === '/api/auth/session') {
+          return jsonResponse({ authenticated: true, user: rdUser, canRefresh: false }, 200);
+        }
+        if (url === '/api/settings') {
+          return jsonResponse({ companyName: '示例科技', demoMode: true }, 200);
+        }
+        if (url === '/api/app/version') {
+          return jsonResponse(
+            { version: '0.1.0', hasApk: false, filename: null, downloadUrl: null, sizeBytes: null },
+            200,
+          );
+        }
+        if (url === '/api/notifications/mock-feed') {
+          return jsonResponse({ items: [] }, 200);
+        }
+        return jsonResponse({}, 404);
+      }),
+    );
+
+    const auth = useAuthStore();
+    await auth.initAuth();
+    const router = createAppRouter(createMemoryHistory());
+
+    // Allowed routes for rd
+    await router.push('/vouchers/new');
+    await router.isReady();
+    expect(router.currentRoute.value.path).toBe('/vouchers/new');
+
+    await router.push('/vouchers/v-123/edit');
+    expect(router.currentRoute.value.path).toBe('/vouchers/v-123/edit');
+
+    await router.push('/vouchers/v-123');
+    expect(router.currentRoute.value.path).toBe('/vouchers/v-123');
+
+    // Restricted routes redirect back to /vouchers/new
+    for (const forbidden of ['/finance', '/ledger', '/boss/pending', '/settings']) {
+      await router.push(forbidden);
+      expect(router.currentRoute.value.path).toBe('/vouchers/new');
+    }
+
+    // AppShell displays 日常报销 nav, 研发部 role badge, and 研发部·陈工 demo switch option
+    const shell = mount(AppShell, { global: { plugins: [router] } });
+    await flushPromises();
+    const desktopNavLabels = shell
+      .find('nav[aria-label="主导航"]')
+      .findAll('a')
+      .map((a) => a.text());
+    expect(desktopNavLabels).toEqual(['日常报销']);
+    expect(shell.text()).toContain('研发部');
+    const demoOptions = shell
+      .find('#demo-role-select')
+      .findAll('option')
+      .map((o) => o.text());
+    expect(demoOptions).toContain('研发部·陈工');
+    shell.unmount();
+
+    // LoginView demo card displays 陈工 / 研发部
+    auth.user.value = null;
+    await router.push('/login');
+    const login = mount(LoginView, { global: { plugins: [router] } });
+    await flushPromises();
+    expect(login.text()).toContain('陈工');
+    expect(login.text()).toContain('研发部');
+    const rdCard = login.findAll('button').find((b) => b.text().includes('陈工'));
+    expect(rdCard?.classes()).toContain('last:odd:col-span-2');
+    login.unmount();
   });
 });

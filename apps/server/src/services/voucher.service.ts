@@ -13,6 +13,7 @@ import {
   computeTravelNetPayable,
   computeWeightedPerformanceScore,
   isNonExpenditureVoucherType,
+  isRdOnlyRole,
   normalizeBankAccount,
   validateBankAccount,
   validateDateRange,
@@ -1222,6 +1223,10 @@ export class VoucherService {
    * Creates a new voucher (as `draft` or immediately submitted as `pending_finance`).
    */
   create(input: CreateVoucherInput, currentUser: UserDTO): VoucherDTO {
+    if (isRdOnlyRole(currentUser.roles) && input.type !== 'expense') {
+      throw new VoucherError(403, 'FORBIDDEN', '研发部角色仅允许填报日常报销单据');
+    }
+
     const normalizedItemsResult = normalizeItemsForType(input.type, input.items);
     const totalAmountCents = isNonExpenditureVoucherType(input.type)
       ? 0
@@ -1342,6 +1347,9 @@ export class VoucherService {
       }
 
       const nextType = input.type ?? existing.type;
+      if (isRdOnlyRole(currentUser.roles) && nextType !== 'expense') {
+        throw new VoucherError(403, 'FORBIDDEN', '研发部角色仅允许编辑日常报销单据');
+      }
       const itemsToValidate: VoucherItemDTO[] =
         input.items !== undefined
           ? input.items

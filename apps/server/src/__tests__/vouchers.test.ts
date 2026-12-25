@@ -2271,4 +2271,395 @@ describe('Voucher Lifecycle, Optimistic Locking, Anti-Self-Approval & Ledger Exp
       await app.close();
     }
   });
+
+  it('enforces rd role permissions: expense-only create/edit, full own-voucher lifecycle, data isolation, and multi-role union', async () => {
+    const dataDir = createTempDir();
+    const app = await buildApp({ dataDir, demoSeed: true });
+
+    try {
+      const admin = await loginAs(app, 'admin');
+      const hr = await loginAs(app, 'hr');
+      const rd = await loginAs(app, 'rd');
+      const finance = await loginAs(app, 'finance');
+      const boss = await loginAs(app, 'boss');
+
+      // 1. rd can create, edit, submit, withdraw, resubmit, and view print preview after approval
+      const createRes = await app.inject({
+        method: 'POST',
+        url: '/api/vouchers',
+        headers: { authorization: `Bearer ${rd.accessToken}` },
+        payload: {
+          type: 'expense',
+          department: '研发部',
+          title: '云服务器测试额度报销',
+          occurredDate: '2026-12-12',
+          items: [
+            {
+              category: '办公费',
+              description: '联调测试域名与 SSL',
+              itemDate: '2026-12-12',
+              amountCents: 28000,
+            },
+          ],
+          formData: { actualClaimant: '陈工', remark: '研发环境支出' },
+        },
+      });
+      expect(createRes.statusCode).toBe(201);
+      const draft = createRes.json<{ voucher: VoucherDTO }>().voucher;
+      expect(draft.type).toBe('expense');
+      expect(draft.voucherNo.startsWith('FY-')).toBe(true);
+
+      // rd cannot PATCH own draft into a non-expense type
+      const patchTravelRes = await app.inject({
+        method: 'PATCH',
+        url: `/api/vouchers/${draft.id}`,
+        headers: { authorization: `Bearer ${rd.accessToken}` },
+        payload: { type: 'travel', version: draft.version },
+      });
+      expect(patchTravelRes.statusCode).toBe(403);
+
+      // rd can PATCH own expense draft
+      const patchOkRes = await app.inject({
+        method: 'PATCH',
+        url: `/api/vouchers/${draft.id}`,
+        headers: { authorization: `Bearer ${rd.accessToken}` },
+        payload: { title: '云服务器测试额度报销（已核）', version: draft.version },
+      });
+      expect(patchOkRes.statusCode).toBe(200);
+      const updatedDraft = patchOkRes.json<{ voucher: VoucherDTO }>().voucher;
+
+      // submit -> withdraw -> resubmit -> finance approve -> boss sign -> print preview
+      const sub1 = await app.inject({
+        method: 'POST',
+        url: `/api/vouchers/${updatedDraft.id}/submit`,
+        headers: { authorization: `Bearer ${rd.accessToken}` },
+        payload: { version: updatedDraft.version },
+      });
+      expect(sub1.statusCode).toBe(200);
+      const pendingFin1 = sub1.json<{ voucher: VoucherDTO }>().voucher;
+
+      const wdRes = await app.inject({
+        method: 'POST',
+        url: `/api/vouchers/${pendingFin1.id}/withdraw`,
+        headers: { authorization: `Bearer ${rd.accessToken}` },
+        payload: { version: pendingFin1.version },
+      });
+      expect(wdRes.statusCode).toBe(200);
+      const withdrawn = wdRes.json<{ voucher: VoucherDTO }>().voucher;
+      expect(withdrawn.status).toBe('draft');
+
+      const sub2 = await app.inject({
+        method: 'POST',
+        url: `/api/vouchers/${withdrawn.id}/submit`,
+        headers: { authorization: `Bearer ${rd.accessToken}` },
+        payload: { version: withdrawn.version },
+      });
+      expect(sub2.statusCode).toBe(200);
+      const pendingFin2 = sub2.json<{ voucher: VoucherDTO }>().voucher;
+
+      const finApprove = await app.inject({
+        method: 'POST',
+        url: `/api/vouchers/${pendingFin2.id}/finance-review`,
+        headers: { authorization: `Bearer ${finance.accessToken}` },
+        payload: { action: 'approve', version: pendingFin2.version, comment: '研发票据合规' },
+      });
+      expect(finApprove.statusCode).toBe(200);
+      const pendingBoss = finApprove.json<{ voucher: VoucherDTO }>().voucher;
+
+      const bossSign = await app.inject({
+        method: 'POST',
+        url: `/api/vouchers/${pendingBoss.id}/boss-sign`,
+        headers: { authorization: `Bearer ${boss.accessToken}` },
+        payload: {
+          action: 'approve',
+          version: pendingBoss.version,
+          signatureDataUrl: VALID_PNG_DATA_URL,
+        },
+      });
+      expect(bossSign.statusCode).toBe(200);
+
+      const previewRes = await app.inject({
+        method: 'GET',
+        url: `/api/vouchers/${draft.id}/print-preview`,
+        headers: { authorization: `Bearer ${rd.accessToken}` },
+      });
+      expect(previewRes.statusCode).toBe(200);
+      expect(previewRes.body).toContain('云服务器测试额度报销（已核）');
+
+      // rd can void own draft expense voucher
+      const draftToVoidRes = await app.inject({
+        method: 'POST',
+        url: '/api/vouchers',
+        headers: { authorization: `Bearer ${rd.accessToken}` },
+        payload: {
+          type: 'expense',
+          department: '研发部',
+          title: '待作废研发草稿',
+          occurredDate: '2026-12-12',
+          items: [{ category: '办公费', description: '数据线', itemDate: '2026-12-12', amountCents: 1500 }],
+        },
+      });
+      expect(draftToVoidRes.statusCode).toBe(201);
+      const draftToVoid = draftToVoidRes.json<{ voucher: VoucherDTO }>().voucher;
+      const voidRes = await app.inject({
+        method: 'POST',
+        url: `/api/vouchers/${draftToVoid.id}/void`,
+        headers: { authorization: `Bearer ${rd.accessToken}` },
+        payload: { version: draftToVoid.version },
+      });
+      expect(voidRes.statusCode).toBe(200);
+      expect(voidRes.json<{ voucher: VoucherDTO }>().voucher.status).toBe('voided');
+
+      // 2. rd cannot create ANY non-expense voucher type
+      const forbiddenPayloads: Array<Record<string, unknown>> = [
+        {
+          type: 'travel',
+          department: '研发部',
+          title: '差旅 forbidden',
+          occurredDate: '2026-12-12',
+          items: [{ category: '交通费', description: '高铁', itemDate: '2026-12-12', amountCents: 50000 }],
+          formData: { startDate: '2026-12-11', endDate: '2026-12-12', days: 2 },
+        },
+        {
+          type: 'payment',
+          department: '研发部',
+          title: '借款 forbidden',
+          occurredDate: '2026-12-12',
+          items: [{ category: '员工借款', description: '备用金', itemDate: '2026-12-12', amountCents: 50000 }],
+          formData: {
+            paymentType: 'loan',
+            payeeName: '陈工',
+            paymentMethod: 'cash',
+            expectedRepayDate: '2026-12-30',
+          },
+        },
+        {
+          type: 'corporate_transfer',
+          department: '研发部',
+          title: '对公 forbidden',
+          occurredDate: '2026-12-12',
+          items: [{ category: '服务外包费', description: '外包', itemDate: '2026-12-12', amountCents: 50000 }],
+          formData: {
+            payeeName: '测试公司',
+            bankName: '招商银行',
+            bankAccount: '755901234567890',
+            paymentMethod: 'bank_transfer',
+          },
+        },
+        {
+          type: 'payroll',
+          department: '研发部',
+          title: '工资 forbidden',
+          occurredDate: '2026-12-12',
+          items: [{ category: '月度工资', description: '工资', itemDate: '2026-12-12', amountCents: 50000 }],
+          formData: { payrollMonth: '2026-12', headcount: 2, paymentMethod: 'bank_transfer' },
+        },
+        {
+          type: 'performance_review',
+          department: '研发部',
+          title: '绩效 forbidden',
+          occurredDate: '2026-12-12',
+          items: [
+            {
+              category: '核心业绩',
+              description: '完成需求',
+              itemDate: '2026-12-12',
+              amountCents: 0,
+              extra: { weightPct: 100, score: 90 },
+            },
+          ],
+          formData: {
+            employeeName: '陈工',
+            cycleType: 'quarterly',
+            reviewPeriod: '2026-Q4',
+            grade: 'A',
+            performanceCoefficient: 1.15,
+          },
+        },
+        {
+          type: 'salary_adjustment',
+          department: '研发部',
+          title: '调薪 forbidden',
+          occurredDate: '2026-12-12',
+          items: [
+            {
+              category: '基本工资',
+              description: '调整',
+              itemDate: '2026-12-12',
+              amountCents: 1000000,
+              extra: { beforeCents: 800000, afterCents: 1000000 },
+            },
+          ],
+          formData: {
+            employeeName: '陈工',
+            adjustmentType: 'promotion',
+            effectiveMonth: '2027-01',
+            adjustmentReason: '晋升',
+          },
+        },
+      ];
+      for (const payload of forbiddenPayloads) {
+        const res = await app.inject({
+          method: 'POST',
+          url: '/api/vouchers',
+          headers: { authorization: `Bearer ${rd.accessToken}` },
+          payload,
+        });
+        expect(res.statusCode).toBe(403);
+      }
+
+      // 3. Isolation from hr's vouchers & forbidden admin/approval/export endpoints
+      const hrVoucherRes = await app.inject({
+        method: 'POST',
+        url: '/api/vouchers',
+        headers: { authorization: `Bearer ${hr.accessToken}` },
+        payload: {
+          type: 'expense',
+          department: '综合部',
+          title: '行政私有单据',
+          occurredDate: '2026-12-12',
+          items: [{ category: '办公费', description: '纸张', itemDate: '2026-12-12', amountCents: 2000 }],
+        },
+      });
+      const hrVoucher = hrVoucherRes.json<{ voucher: VoucherDTO }>().voucher;
+
+      const listRdRes = await app.inject({
+        method: 'GET',
+        url: '/api/vouchers',
+        headers: { authorization: `Bearer ${rd.accessToken}` },
+      });
+      expect(listRdRes.statusCode).toBe(200);
+      const listRdIds = listRdRes.json<{ items: VoucherDTO[] }>().items.map((v) => v.id);
+      expect(listRdIds).toContain(draft.id);
+      expect(listRdIds).toContain(draftToVoid.id);
+      expect(listRdIds).not.toContain(hrVoucher.id);
+
+      expect(
+        (
+          await app.inject({
+            method: 'GET',
+            url: `/api/vouchers/${hrVoucher.id}`,
+            headers: { authorization: `Bearer ${rd.accessToken}` },
+          })
+        ).statusCode,
+      ).toBe(403);
+      expect(
+        (
+          await app.inject({
+            method: 'PATCH',
+            url: `/api/vouchers/${hrVoucher.id}`,
+            headers: { authorization: `Bearer ${rd.accessToken}` },
+            payload: { title: '偷改' },
+          })
+        ).statusCode,
+      ).toBe(403);
+      expect(
+        (
+          await app.inject({
+            method: 'POST',
+            url: `/api/vouchers/${hrVoucher.id}/submit`,
+            headers: { authorization: `Bearer ${rd.accessToken}` },
+            payload: { version: hrVoucher.version },
+          })
+        ).statusCode,
+      ).toBe(403);
+      expect(
+        (
+          await app.inject({
+            method: 'POST',
+            url: `/api/vouchers/${hrVoucher.id}/withdraw`,
+            headers: { authorization: `Bearer ${rd.accessToken}` },
+            payload: { version: hrVoucher.version },
+          })
+        ).statusCode,
+      ).toBe(403);
+      expect(
+        (
+          await app.inject({
+            method: 'POST',
+            url: `/api/vouchers/${hrVoucher.id}/void`,
+            headers: { authorization: `Bearer ${rd.accessToken}` },
+            payload: { version: hrVoucher.version },
+          })
+        ).statusCode,
+      ).toBe(403);
+
+      expect(
+        (
+          await app.inject({
+            method: 'POST',
+            url: `/api/vouchers/${pendingFin2.id}/finance-review`,
+            headers: { authorization: `Bearer ${rd.accessToken}` },
+            payload: { action: 'approve', version: pendingFin2.version },
+          })
+        ).statusCode,
+      ).toBe(403);
+      expect(
+        (
+          await app.inject({
+            method: 'POST',
+            url: `/api/vouchers/${pendingBoss.id}/boss-sign`,
+            headers: { authorization: `Bearer ${rd.accessToken}` },
+            payload: { action: 'approve', version: pendingBoss.version, signatureDataUrl: VALID_PNG_DATA_URL },
+          })
+        ).statusCode,
+      ).toBe(403);
+      expect(
+        (
+          await app.inject({
+            method: 'GET',
+            url: '/api/ledger/export',
+            headers: { authorization: `Bearer ${rd.accessToken}` },
+          })
+        ).statusCode,
+      ).toBe(403);
+      expect(
+        (
+          await app.inject({
+            method: 'GET',
+            url: '/api/users',
+            headers: { authorization: `Bearer ${rd.accessToken}` },
+          })
+        ).statusCode,
+      ).toBe(403);
+
+      // 4. Multi-role user ['rd', 'hr'] keeps union permission and can create travel vouchers
+      const createComboRes = await app.inject({
+        method: 'POST',
+        url: '/api/users',
+        headers: { authorization: `Bearer ${admin.accessToken}` },
+        payload: {
+          username: 'rd_hr_combo',
+          password: 'password123',
+          realName: '双角色测试',
+          roles: ['rd', 'hr'],
+        },
+      });
+      expect(createComboRes.statusCode).toBe(201);
+
+      const comboLogin = await app.inject({
+        method: 'POST',
+        url: '/api/auth/login',
+        payload: { username: 'rd_hr_combo', password: 'password123', clientType: 'android' },
+      });
+      const comboToken = comboLogin.json<{ accessToken: string }>().accessToken;
+
+      const comboTravelRes = await app.inject({
+        method: 'POST',
+        url: '/api/vouchers',
+        headers: { authorization: `Bearer ${comboToken}` },
+        payload: {
+          type: 'travel',
+          department: '研发部',
+          title: '双角色差旅允许',
+          occurredDate: '2026-12-12',
+          items: [{ category: '交通费', description: '高铁', itemDate: '2026-12-12', amountCents: 30000 }],
+          formData: { startDate: '2026-12-11', endDate: '2026-12-12', days: 2 },
+        },
+      });
+      expect(comboTravelRes.statusCode).toBe(201);
+    } finally {
+      await app.close();
+    }
+  });
 });

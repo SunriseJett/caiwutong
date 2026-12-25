@@ -12,6 +12,7 @@ import {
   PERFORMANCE_GRADE_COEFFICIENTS,
   addYearsClamped,
   calculateInclusiveDays,
+  canCreateVoucherRole,
   centsToChineseUpper,
   computeSalaryAdjustmentRatioPct,
   computeTravelNetPayable,
@@ -19,6 +20,7 @@ import {
   formatCentsToYuan,
   getTodayDateString,
   isPayrollFamilyType,
+  isRdOnlyRole,
   isValidCalendarDate,
   normalizeBankAccount,
   normalizeNonNegativeYuanOnBlur,
@@ -185,8 +187,17 @@ const activeView = ref<'form' | 'records'>(
   route.query.tab === 'records' && !isEditPage.value ? 'records' : 'form',
 );
 
+const isRdOnly = computed(() => isRdOnlyRole(auth.user.value?.roles ?? []));
+const visibleTopVoucherTypes = computed<VoucherType[]>(() =>
+  isRdOnly.value
+    ? ['expense']
+    : ['expense', 'travel', 'payment', 'corporate_transfer', 'payroll'],
+);
+
 function getDefaultDepartment(): string {
-  return auth.hasRole('finance') ? '财务部' : DEPARTMENT_OPTIONS[0];
+  if (auth.hasRole('finance')) return '财务部';
+  if (isRdOnly.value) return '研发部';
+  return DEPARTMENT_OPTIONS[0];
 }
 
 const title = ref('');
@@ -797,6 +808,7 @@ function clearQueuedAttachments(): void {
 
 function switchType(nextType: VoucherType): void {
   if (editingId.value) return;
+  if (isRdOnly.value && nextType !== 'expense') return;
   activeView.value = 'form';
   activeType.value = nextType;
   if (route.name === 'voucher-new' && route.query.tab === 'records') {
@@ -1188,6 +1200,10 @@ async function loadVoucherForEdit(id: string): Promise<void> {
       errorMsg.value = '仅草稿或已驳回状态的单据允许编辑';
       return;
     }
+    if (isRdOnly.value && res.voucher.type !== 'expense') {
+      errorMsg.value = '研发部角色仅允许编辑日常报销单据';
+      return;
+    }
     populateFromVoucher(res.voucher);
     if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1268,6 +1284,9 @@ function resetFormState(redirectToNew: boolean): void {
     salAdjustmentReason.value = '';
     salHandlerName.value = auth.user.value?.realName ?? '';
     salRemark.value = '';
+    if (isRdOnly.value && activeType.value !== 'expense') {
+      activeType.value = 'expense';
+    }
     items.value = [createEmptyItem(activeType.value)];
     uploadedAttachments.value = [];
     duplicateWarning.value = false;
@@ -2130,6 +2149,10 @@ watch(
       return;
     }
     if (!prevUserId) {
+      if (isRdOnly.value && !isEditPage.value && !editingId.value && activeType.value !== 'expense') {
+        activeType.value = 'expense';
+        items.value = [createEmptyItem('expense')];
+      }
       if (!isEditPage.value && !editingId.value && department.value === DEPARTMENT_OPTIONS[0]) {
         department.value = getDefaultDepartment();
       }
@@ -2154,8 +2177,10 @@ watch(
     myFromDate.value = '';
     myToDate.value = '';
     resetFormState(false);
-    if (!isEditPage.value && (auth.hasRole('hr') || auth.hasRole('finance'))) {
-      void loadPaidLoanVouchers();
+    if (!isEditPage.value && canCreateVoucherRole(auth.user.value?.roles ?? [])) {
+      if (!isRdOnly.value) {
+        void loadPaidLoanVouchers();
+      }
       void loadMyVouchers();
     }
   },
@@ -2179,7 +2204,9 @@ onMounted(() => {
   if (!salHandlerName.value && auth.user.value?.realName) {
     salHandlerName.value = auth.user.value.realName;
   }
-  void loadPaidLoanVouchers();
+  if (!isRdOnly.value) {
+    void loadPaidLoanVouchers();
+  }
   void loadMyVouchers();
 });
 
@@ -2202,10 +2229,14 @@ onUnmounted(() => {
             <h1 class="text-base font-semibold text-slate-900">
               {{
                 editingId
-                  ? '编辑报销 / 付款单据'
+                  ? isRdOnly
+                    ? '编辑报销单据'
+                    : '编辑报销 / 付款单据'
                   : activeView === 'records'
                     ? '我的单据记录'
-                    : '新建报销 / 付款单据'
+                    : isRdOnly
+                      ? '新建报销单据'
+                      : '新建报销 / 付款单据'
               }}
             </h1>
             <span
@@ -2226,7 +2257,9 @@ onUnmounted(() => {
             {{
               activeView === 'records' && !editingId
                 ? '查看您提交的草稿、审批中、已驳回及历史单据，可随时编辑、作废或查看详情。'
-                : '支持日常报销、差旅报销、借款/付款、对公转账及工资单五类单据，提交后将自动进入财务初审队列。'
+                : isRdOnly
+                  ? '支持日常费用报销填报与发票上传，提交后将自动进入财务初审队列。'
+                  : '支持日常报销、差旅报销、借款/付款、对公转账及工资单五类单据，提交后将自动进入财务初审队列。'
             }}
           </p>
         </div>
@@ -2254,10 +2287,11 @@ onUnmounted(() => {
       <div
         role="tablist"
         aria-label="单据类型与记录切换"
-        class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-1.5 bg-slate-100 p-1 rounded"
+        class="grid gap-1.5 bg-slate-100 p-1 rounded"
+        :class="isRdOnly ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-6'"
       >
         <button
-          v-for="t in (['expense', 'travel', 'payment', 'corporate_transfer', 'payroll'] as VoucherType[])"
+          v-for="t in visibleTopVoucherTypes"
           :key="t"
           type="button"
           role="tab"
@@ -2405,7 +2439,9 @@ onUnmounted(() => {
                   ? '例如：2026年Q4研发部绩效考核审批'
                   : activeType === 'salary_adjustment'
                     ? '例如：陈明晋升技术主管调薪审批'
-                    : '例如：12 月办公耗材采购 / 杭州客户拜访'
+                    : isRdOnly
+                      ? '例如：研发测试耗材采购 / 办公用品报销'
+                      : '例如：12 月办公耗材采购 / 杭州客户拜访'
             "
             class="field-input w-full px-3 py-2 text-sm border border-surface-border rounded-sm bg-white"
           />
@@ -3514,7 +3550,9 @@ onUnmounted(() => {
                 ? '合计对公转账金额'
                 : activeType === 'payroll'
                   ? '实发工资合计'
-                  : '合计报销 / 付款金额'
+                  : isRdOnly
+                    ? '合计报销金额'
+                    : '合计报销 / 付款金额'
             }}
           </div>
           <div class="flex flex-wrap items-baseline gap-2.5">
@@ -3712,7 +3750,7 @@ onUnmounted(() => {
               </select>
             </div>
 
-            <div class="lg:col-span-2">
+            <div v-if="!isRdOnly" class="lg:col-span-2">
               <label for="my-filter-type" class="block text-[11px] text-slate-600 mb-1">单据类型</label>
               <select
                 id="my-filter-type"
@@ -3731,7 +3769,7 @@ onUnmounted(() => {
               </select>
             </div>
 
-            <div class="sm:col-span-2 lg:col-span-2">
+            <div :class="isRdOnly ? 'sm:col-span-2 lg:col-span-4' : 'sm:col-span-2 lg:col-span-2'">
               <label for="my-filter-q" class="block text-[11px] text-slate-600 mb-1">关键字</label>
               <input
                 id="my-filter-q"
@@ -3873,7 +3911,7 @@ onUnmounted(() => {
                 {{ withdrawingId === v.id ? '撤回中...' : '撤回' }}
               </button>
               <RouterLink
-                v-if="v.status === 'draft' || v.status === 'rejected'"
+                v-if="(v.status === 'draft' || v.status === 'rejected') && (!isRdOnly || v.type === 'expense')"
                 :to="`/vouchers/${v.id}/edit`"
                 :data-testid="`my-voucher-edit-${v.id}`"
                 class="min-h-[44px] md:min-h-0 inline-flex items-center px-3 py-1 text-xs font-medium text-brand border border-brand rounded-sm hover:bg-brand-light"

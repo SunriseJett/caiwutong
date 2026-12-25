@@ -3,7 +3,9 @@ import { computed, onUnmounted, ref, watch } from 'vue';
 import { RouterLink, useRoute } from 'vue-router';
 import {
   FIELD_MAX_LENGTH,
+  canCreateVoucherRole,
   formatCentsToYuan,
+  isRdOnlyRole,
   type AttachmentDTO,
   type VoucherDTO,
 } from '@caiwutong/shared';
@@ -66,15 +68,16 @@ const canBossSign = computed(
 
 const canApplicantEdit = computed(
   () =>
-    (auth.hasRole('hr') || auth.hasRole('finance')) &&
+    canCreateVoucherRole(auth.user.value?.roles ?? []) &&
     voucher.value !== null &&
     voucher.value.applicantId === auth.user.value?.id &&
-    (voucher.value.status === 'draft' || voucher.value.status === 'rejected'),
+    (voucher.value.status === 'draft' || voucher.value.status === 'rejected') &&
+    (!isRdOnlyRole(auth.user.value?.roles ?? []) || voucher.value.type === 'expense'),
 );
 
 const canApplicantWithdraw = computed(
   () =>
-    (auth.hasRole('hr') || auth.hasRole('finance')) &&
+    canCreateVoucherRole(auth.user.value?.roles ?? []) &&
     voucher.value !== null &&
     voucher.value.applicantId === auth.user.value?.id &&
     (voucher.value.status === 'pending_finance' || voucher.value.status === 'pending_boss'),

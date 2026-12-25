@@ -143,7 +143,7 @@ export async function vouchersRoutes(app: FastifyInstance): Promise<void> {
 
   app.post(
     '/api/vouchers',
-    { preHandler: [authenticate, requireRole('hr', 'finance')] },
+    { preHandler: [authenticate, requireRole('hr', 'finance', 'rd')] },
     async (request, reply) => {
     const parsed = createVoucherSchema.safeParse(request.body);
     if (!parsed.success) {
@@ -176,7 +176,7 @@ export async function vouchersRoutes(app: FastifyInstance): Promise<void> {
 
   app.patch<{ Params: { id: string } }>(
     '/api/vouchers/:id',
-    { preHandler: [authenticate, requireRole('hr', 'finance')] },
+    { preHandler: [authenticate, requireRole('hr', 'finance', 'rd')] },
     async (request, reply) => {
       const parsed = updateVoucherSchema.safeParse(request.body);
       if (!parsed.success) {
@@ -201,7 +201,7 @@ export async function vouchersRoutes(app: FastifyInstance): Promise<void> {
 
   app.post<{ Params: { id: string } }>(
     '/api/vouchers/:id/submit',
-    { preHandler: [authenticate, requireRole('hr', 'finance')] },
+    { preHandler: [authenticate, requireRole('hr', 'finance', 'rd')] },
     async (request, reply) => {
       const parsed = optionalVersionCommentSchema.safeParse(request.body ?? {});
       if (!parsed.success) {
@@ -276,7 +276,7 @@ export async function vouchersRoutes(app: FastifyInstance): Promise<void> {
 
   app.post<{ Params: { id: string } }>(
     '/api/vouchers/:id/withdraw',
-    { preHandler: [authenticate, requireRole('hr', 'finance')] },
+    { preHandler: [authenticate, requireRole('hr', 'finance', 'rd')] },
     async (request, reply) => {
       const parsed = optionalVersionCommentSchema.safeParse(request.body ?? {});
       if (!parsed.success) {
@@ -301,7 +301,7 @@ export async function vouchersRoutes(app: FastifyInstance): Promise<void> {
 
   app.post<{ Params: { id: string } }>(
     '/api/vouchers/:id/void',
-    { preHandler: [authenticate, requireRole('hr', 'finance')] },
+    { preHandler: [authenticate, requireRole('hr', 'finance', 'rd')] },
     async (request, reply) => {
       const parsed = optionalVersionCommentSchema.safeParse(request.body ?? {});
       if (!parsed.success) {

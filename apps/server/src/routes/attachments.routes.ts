@@ -1,4 +1,4 @@
-import type { AttachmentKind, UserDTO } from '@caiwutong/shared';
+import { canCreateVoucherRole, type AttachmentKind, type UserDTO } from '@caiwutong/shared';
 import { and, desc, eq, isNotNull } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { attachments, vouchers, type VoucherRow } from '../db/schema.js';
@@ -26,7 +26,7 @@ function canReadVoucherAssets(user: UserDTO, voucher: VoucherRow): boolean {
 }
 
 function canManageOwnInvoice(user: UserDTO): boolean {
-  return user.roles.includes('hr') || user.roles.includes('finance');
+  return canCreateVoucherRole(user.roles);
 }
 
 function authorizeAttachmentMutation(
